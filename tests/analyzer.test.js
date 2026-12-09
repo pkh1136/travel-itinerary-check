@@ -198,3 +198,57 @@ test('프롬프트: 분석 결과를 넣으면 요약과 표 출력 형식이 �
   assert.match(p, /\| 일차 \| 시간 \| 장소 \| 변경 이유 \|/);
   assert.ok(!/규칙 분석 요약/.test(A.buildPrompt(SAMPLE, SENIOR)));
 });
+
+// ---------- 5단계: 엣지 케이스 · 성능 ----------
+test('엣지: 빈 문자열과 공백만 있는 입력은 오류 없이 empty', () => {
+  assert.equal(A.analyze('', ADULT).empty, true);
+  assert.equal(A.analyze('   \n\n  \t ', ADULT).empty, true);
+});
+
+test('엣지: 제목줄이 없는 자유 텍스트도 오류 없이 처리하고 noHeader 표시', () => {
+  const r = A.analyze('경복궁 구경\n점심 먹기\n카페에서 쉬기\n숙소로 복귀', ADULT);
+  assert.equal(r.meta.noHeader, true);
+  assert.ok(Number.isInteger(r.total));
+});
+
+test('엣지: 영어 Day 1 / 9am / 6pm 형식을 인식', () => {
+  const r = A.parse('Day 1\n9am Gyeongbokgung\n6pm Dinner');
+  assert.equal(r.days.length, 1);
+  assert.equal(r.days[0].items[0].start, 9 * 60);
+  assert.equal(r.days[0].items[1].start, 18 * 60);
+});
+
+test('엣지: 이모지와 아주 긴 한 줄(5,000자)도 깨지지 않음', () => {
+  const long = '관광 '.repeat(1000);
+  const text = `1일차\n09:00 🏯 경복궁 😀\n10:00 ${long}\n11:00 카페 ☕\n`;
+  const r = A.analyze(text, ADULT);
+  assert.ok(!r.empty);
+  assert.ok(Number.isInteger(r.total));
+});
+
+test('도움말 예시 3개가 모두 일차와 시각으로 인식됨', () => {
+  const ex1 = '1일차\n09:00 김포공항 출발\n11:00 부산 도착, 점심 돼지국밥\n13:00 해운대 해변 산책\n19:00 숙소 체크인';
+  const ex2 = 'Day 1\n9am Gyeongbokgung Palace\n오후 2시 북촌 한옥마을 (이동 20분)\n6pm Dinner near Insadong';
+  const ex3 = '일차,시간,장소,메모\n1,09:00,경복궁,지하철\n1,12:00,국밥집,\n2,10:30,해운대,';
+  assert.equal(A.parse(ex1).days[0].items.filter((i) => i.start !== null).length, 4);
+  const p2 = A.parse(ex2).days[0].items;
+  assert.deepEqual(p2.map((i) => i.start), [540, 840, 1080]);
+  assert.equal(p2[1].travelMin, 20);
+  const conv = A.convertTable(ex3, ',');
+  assert.equal(A.parse(conv).days.length, 2);
+});
+
+test('성능: 1,000줄 일정 분석이 1초 안에 끝남', () => {
+  const lines = [];
+  for (let d = 1; d <= 40; d++) {
+    lines.push(`${d}일차`);
+    for (let k = 0; k < 24; k++) lines.push(`${String(6 + Math.floor(k / 2)).padStart(2, '0')}:${k % 2 ? '30' : '00'} 관광지 ${d}-${k} 방문`);
+  }
+  const text = lines.join('\n');
+  assert.ok(lines.length >= 1000, `줄 수 ${lines.length}`);
+  const t0 = Date.now();
+  const r = A.analyze(text, ADULT);
+  const ms = Date.now() - t0;
+  assert.ok(!r.empty);
+  assert.ok(ms < 1000, `${ms}ms`);
+});

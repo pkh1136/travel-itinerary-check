@@ -96,6 +96,7 @@
         <input type="file" id="file" accept=".txt,.md,.csv,.json,.pptx,.pdf,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation" hidden>
         <button type="button" class="tool" id="add-day"><svg class="ic"><use href="#i-plus"/></svg>일차 추가</button>
         <button type="button" class="tool danger" id="clear"><svg class="ic"><use href="#i-trash"/></svg>지우기</button>
+        <button type="button" class="tool" id="help-open" aria-haspopup="dialog"><svg class="ic"><use href="#i-info"/></svg>입력 형식</button>
         <select id="tpl" class="tool tool-select" aria-label="템플릿 넣기">
           <option value="">템플릿 넣기</option>
           <option value="day">당일치기 (서울)</option>
@@ -148,7 +149,7 @@
         <a href="#sec-summary" data-tab="sec-summary">요약</a>
         <a href="#sec-suggest" data-tab="sec-suggest">개선 제안 <b id="tab-count">0</b></a>
         <a href="#sec-days" data-tab="sec-days">일차별</a>
-        <button type="button" class="ghost tab-print" id="print"><svg class="ic"><use href="#i-print"/></svg>인쇄 / PDF</button>
+        <button type="button" class="ghost tab-print" id="print" aria-label="인쇄 또는 PDF로 저장"><svg class="ic"><use href="#i-print"/></svg><span class="lbl">인쇄 / PDF</span></button>
       </nav>
 
       <section id="sec-summary" class="report-sec">
@@ -232,6 +233,38 @@
     </div>
   </section>
 </main>
+
+<dialog id="help" class="help" aria-labelledby="help-title">
+  <form method="dialog" class="help-in">
+    <h2 id="help-title">입력 형식 안내</h2>
+    <p>날짜는 <b>제목줄</b>로, 활동은 <b>한 줄에 하나</b>씩 적어 주세요. 시각을 앞에 적으면 겹침과 여유 시간을 계산할 수 있어요.</p>
+
+    <h3>예시 1 · 한국어 기본</h3>
+    <pre><code>1일차
+09:00 김포공항 출발
+11:00 부산 도착, 점심 돼지국밥
+13:00 해운대 해변 산책
+19:00 숙소 체크인</code></pre>
+
+    <h3>예시 2 · 영어 제목, 오전·오후 표기</h3>
+    <pre><code>Day 1
+9am Gyeongbokgung Palace
+오후 2시 북촌 한옥마을 (이동 20분)
+6pm Dinner near Insadong</code></pre>
+
+    <h3>예시 3 · 표를 그대로 붙여넣기</h3>
+    <pre><code>일차,시간,장소,메모
+1,09:00,경복궁,지하철
+1,12:00,국밥집,
+2,10:30,해운대,</code></pre>
+    <p class="help-note">표는 복사해서 입력창에 붙여넣으면 위 형식으로 자동 바뀌어요. CSV·JSON 파일을 열어도 같은 방식으로 읽어요.</p>
+
+    <div class="help-tips">
+      <p><b>팁</b> · "(이동 1시간)"처럼 괄호로 적으면 이동 시간으로 계산해요. 예산·숙소·예약·우천 대안을 적으면 준비도 점수에 반영돼요.</p>
+    </div>
+    <div class="actions"><button class="primary" value="close">닫기</button></div>
+  </form>
+</dialog>
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden>
   <span id="toast-msg"></span>

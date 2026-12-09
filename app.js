@@ -697,6 +697,10 @@
 12:30 점심
 14:00 부산역 이동, KTX 탑승`,
   };
+  // 입력 형식 도움말 (네이티브 dialog: 포커스 가두기·Esc 닫기 기본 제공)
+  $('help-open').onclick = () => { const d = $('help'); if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', ''); };
+  $('help').addEventListener('click', (e) => { if (e.target === $('help')) $('help').close(); });
+
   $('tpl').onchange = (e) => {
     const v = e.target.value;
     e.target.value = '';

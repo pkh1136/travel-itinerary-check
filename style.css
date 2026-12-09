@@ -383,3 +383,17 @@ details.day summary::marker{color:var(--sub)}
 .ck-list input{margin-top:3px;accent-color:var(--btn)}
 @media (max-width:640px){.diff{grid-template-columns:1fr}}
 @media print{.history,#rev-card,#checklist-card .rev-desc,.tool-select{display:none!important}}
+
+/* ---------- 5단계: 입력 형식 도움말 ---------- */
+.help{border:1px solid var(--line-2);border-radius:var(--r-lg);background:var(--card);color:var(--ink);padding:0;max-width:min(640px,calc(100vw - 32px));width:100%;box-shadow:var(--sh-lg)}
+.help::backdrop{background:rgba(11,18,32,.55)}
+.help-in{padding:var(--s6)}
+.help h2{margin:0 0 var(--s3);font-size:20px}
+.help h3{font-size:15px;margin:var(--s4) 0 var(--s2)}
+.help p{font-size:14px;margin:0 0 var(--s2);line-height:1.6}
+.help pre{margin:0;padding:var(--s3);background:var(--bg);border:1px solid var(--line);border-radius:var(--r-sm);overflow:auto;font-size:13px;line-height:1.6}
+.help-note,.help-tips p{color:var(--sub)}
+.help-tips{margin-top:var(--s4);padding:var(--s3);border-radius:var(--r-sm);background:var(--brand-soft)}
+.help .actions{justify-content:flex-end;margin-top:var(--s4)}
+
+@media (max-width:520px){.tab-print .lbl{display:none}.tab-print{padding:6px 8px}}
