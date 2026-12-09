@@ -96,6 +96,13 @@
         <input type="file" id="file" accept=".txt,.md,.csv,.json,.pptx,.pdf,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation" hidden>
         <button type="button" class="tool" id="add-day"><svg class="ic"><use href="#i-plus"/></svg>일차 추가</button>
         <button type="button" class="tool danger" id="clear"><svg class="ic"><use href="#i-trash"/></svg>지우기</button>
+        <select id="tpl" class="tool tool-select" aria-label="템플릿 넣기">
+          <option value="">템플릿 넣기</option>
+          <option value="day">당일치기 (서울)</option>
+          <option value="1n">1박 2일 (강릉)</option>
+          <option value="2n">2박 3일 (제주)</option>
+          <option value="3n">3박 4일 (부산)</option>
+        </select>
       </div>
       <textarea id="text" spellcheck="false" aria-label="여행 일정 입력" placeholder="예시)
 1일차
@@ -112,6 +119,11 @@
         <span class="hint">.txt · .md · .csv · .json · .pptx · .pdf 파일을 끌어다 놓을 수 있어요</span>
       </div>
       <div class="drop-overlay" id="drop-overlay" hidden>여기에 놓으면 불러와요</div>
+    </div>
+
+    <div class="history" id="history" hidden>
+      <span class="label">최근 분석</span>
+      <div class="hist-list" id="history-list"></div>
     </div>
 
     <div class="actions">
@@ -149,6 +161,7 @@
             <div class="actions">
               <button id="copy-report" class="ghost" type="button"><svg class="ic"><use href="#i-copy"/></svg>리포트 복사</button>
               <button id="dl-report" class="ghost" type="button"><svg class="ic"><use href="#i-download"/></svg>리포트 저장(.md)</button>
+              <button id="copy-share" class="ghost" type="button"><svg class="ic"><use href="#i-copy"/></svg>공유 링크 복사</button>
               <button id="copy-prompt" class="ghost" type="button"><svg class="ic"><use href="#i-sparkle"/></svg>심화 검토 프롬프트 복사</button>
             </div>
           </div>
@@ -166,6 +179,26 @@
       </section>
 
       <section id="sec-suggest" class="report-sec">
+        <div class="card" id="rev-card">
+          <div class="sug-head">
+            <h2 class="card-title"><svg class="ic"><use href="#i-sparkle"/></svg>개선안 미리보기</h2>
+            <button type="button" class="ghost" id="rev-open">개선안 만들기</button>
+          </div>
+          <p class="rev-desc">과밀일의 관광을 여유로운 날로 옮기고, 식사·휴식 자리를 채우고, 촉박한 구간을 조정한 일정을 원래 일정과 나란히 보여드려요. 적용 전에 직접 확인할 수 있어요.</p>
+          <div id="rev" hidden>
+            <div class="rev-scores" id="rev-scores"></div>
+            <ul class="rev-notes" id="rev-notes"></ul>
+            <div class="diff">
+              <div><h3 class="diff-h">원래 일정</h3><ol class="diff-list" id="diff-before"></ol></div>
+              <div><h3 class="diff-h">개선안</h3><ol class="diff-list" id="diff-after"></ol></div>
+            </div>
+            <div class="actions">
+              <button type="button" class="primary" id="rev-apply">개선안 적용하고 다시 분석</button>
+              <button type="button" class="ghost" id="rev-close">닫기</button>
+            </div>
+          </div>
+        </div>
+
         <div class="card">
           <div class="sug-head">
             <h2 class="card-title"><svg class="ic"><use href="#i-wrench"/></svg>개선 제안</h2>
@@ -174,6 +207,12 @@
           <div class="filters" role="group" aria-label="심각도 필터" id="filter-level"></div>
           <div class="filters day-filters" role="group" aria-label="일차 필터" id="filter-day"></div>
           <div id="suggestions"></div>
+        </div>
+
+        <div class="card" id="checklist-card">
+          <h2 class="card-title"><svg class="ic"><use href="#i-check"/></svg>출발 전 체크리스트</h2>
+          <p class="rev-desc">여행 조건에 맞춰 골랐어요. 체크한 내용은 이 브라우저에만 저장돼요.</p>
+          <div id="checklist"></div>
         </div>
       </section>
 

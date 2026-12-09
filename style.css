@@ -347,3 +347,39 @@ details.day summary::marker{color:var(--sub)}
 .hint-box .ic{color:var(--accent);width:18px;height:18px}
 .hint-box span{flex:1;min-width:200px}
 .hint-box button{min-height:36px}
+
+/* ---------- 4단계: 템플릿 · 기록 · 개선안 · 체크리스트 ---------- */
+.tool-select{appearance:auto;font-size:13px;min-height:36px;border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--card);color:var(--ink);padding:6px 8px;font-family:inherit;cursor:pointer}
+.history{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap;margin:var(--s3) 0 0}
+.history .label{font-size:13px;color:var(--sub)}
+.hist-list{display:flex;flex-wrap:wrap;gap:6px}
+.hist-chip{border:1px solid var(--line-2);background:var(--card);color:var(--ink);border-radius:999px;padding:4px 10px;font:inherit;font-size:13px;cursor:pointer}
+.hist-chip small{color:var(--sub);margin-left:4px}
+.hist-chip:hover{border-color:var(--brand)}
+.rev-desc{margin:0 0 var(--s3);font-size:14px;color:var(--sub)}
+.rev-scores{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3);margin-bottom:var(--s3)}
+.rev-total{display:flex;align-items:baseline;gap:8px;font-size:15px}
+.rev-total b{font-size:26px}
+.rev-total .arrow{color:var(--sub)}
+.rev-total em{font-style:normal;font-weight:700;padding:2px 8px;border-radius:999px}
+.rev-total em.up{background:var(--good-soft);color:var(--good)}
+.rev-total em.down{background:var(--bad-soft);color:var(--bad)}
+.rev-cats{display:flex;flex-wrap:wrap;gap:6px;font-size:13px}
+.rev-cats span{border:1px solid var(--line-2);border-radius:999px;padding:2px 8px;color:var(--sub)}
+.rev-notes{margin:0 0 var(--s4);padding-left:18px;font-size:14px}
+.diff{display:grid;grid-template-columns:1fr 1fr;gap:var(--s3)}
+.diff-h{font-size:14px;margin:0 0 var(--s2)}
+.diff-list{list-style:none;margin:0;padding:var(--s2);border:1px solid var(--line);border-radius:var(--r-sm);max-height:380px;overflow:auto;font-size:13px;line-height:1.6}
+.diff-list li{padding:2px 6px;border-radius:4px;white-space:pre-wrap;word-break:keep-all}
+.diff-list li.del{background:var(--bad-soft);text-decoration:line-through;color:var(--bad)}
+.diff-list li.add{background:var(--good-soft);color:var(--good)}
+.diff-list li.edit{background:var(--warn-soft)}
+.diff-list li.move{background:var(--accent-soft)}
+.diff-list li.h{font-weight:700;margin-top:4px}
+.ck-group{font-size:14px;margin:var(--s3) 0 var(--s1)}
+.ck-list{list-style:none;margin:0;padding:0}
+.ck-list li{padding:4px 0}
+.ck-list label{display:flex;gap:8px;align-items:flex-start;cursor:pointer;font-size:14px}
+.ck-list input{margin-top:3px;accent-color:var(--btn)}
+@media (max-width:640px){.diff{grid-template-columns:1fr}}
+@media print{.history,#rev-card,#checklist-card .rev-desc,.tool-select{display:none!important}}

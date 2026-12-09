@@ -136,3 +136,65 @@ test('점수는 항상 0~100 정수(null 제외)', () => {
     assert.ok(Number.isInteger(r.total) && r.total >= 0 && r.total <= 100);
   }
 });
+
+test('개선안: 원문에 없던 식사 줄은 시각이 붙고 원래 순서대로 정렬된다', () => {
+  const r = A.suggestRevision('1일차\n09:00 출발\n10:00 관광A\n11:00 관광B\n13:00 관광C\n14:00 관광D\n16:00 관광E\n17:00 관광F\n', ADULT);
+  const lunch = r.revised.find((l) => /점심 \(장소 미정\)/.test(l.s));
+  assert.ok(lunch, '점심 자리가 추가되어야 함');
+  assert.match(lunch.s, /^12:00 /);
+  assert.equal(lunch.t, 'add');
+});
+
+test('개선안: 과밀일의 관광은 여유로운 날로 옮기고 원문에서는 삭제 표시된다', () => {
+  const text = '1일차\n10:00 경복궁\n11:00 창덕궁\n12:00 북촌한옥마을\n14:00 인사동 골목\n15:00 남산타워\n16:00 명동 거리\n2일차\n10:00 강릉 바다\n';
+  const r = A.suggestRevision(text, { who: 'senior', pace: 'packed' });
+  assert.ok(r.original.some((l) => l.t === 'del'), '원문에 삭제 표시가 있어야 함');
+  assert.ok(r.revised.some((l) => l.t === 'move'), '옮긴 항목이 있어야 함');
+  assert.ok(r.notes.some((n) => /옮겼어요/.test(n)));
+});
+
+test('개선안: 빈 입력은 empty 표시', () => {
+  assert.equal(A.suggestRevision('', ADULT).empty, true);
+});
+
+test('표 붙여넣기: 헤더를 인식해 "N일차 / 시각 장소 (메모)" 형식으로 바꾼다', () => {
+  const out = A.convertTable('일차,시간,장소,메모\n1,9,경복궁,지하철\n1,12:00,국밥집,\n2,10:30,해운대,', ',');
+  assert.equal(out, '1일차\n09:00 경복궁 (지하철)\n12:00 국밥집\n2일차\n10:30 해운대');
+});
+
+test('표 붙여넣기: 헤더를 못 찾으면 null, 따옴표 안 쉼표는 보존', () => {
+  assert.equal(A.convertTable('그냥 글\n다음 줄', ','), null);
+  const rows = A.parseRows('a,"b,c",d\n', ',');
+  assert.deepEqual(rows[0], ['a', 'b,c', 'd']);
+});
+
+test('체크리스트: 해외 키워드가 있으면 여권·환전 항목이 나온다', () => {
+  const labels = A.checklistFor('도쿄 공항 도착', ADULT, null).map((x) => x.label);
+  assert.ok(labels.some((l) => /여권/.test(l)));
+  assert.ok(!labels.some((l) => /신분증/.test(l)));
+});
+
+test('공유 링크: 인코딩 후 디코딩하면 원문과 조건이 그대로 복원된다', async () => {
+  const c = await A.encodeShare(SAMPLE, { who: 'senior', pace: 'packed' });
+  assert.match(c, /^[cp]\./);
+  const d = await A.decodeShare(c);
+  assert.equal(d.text, SAMPLE);
+  assert.equal(d.who, 'senior');
+  assert.equal(d.pace, 'packed');
+});
+
+test('공유 링크: 잘못된 값은 기본값으로, 형식이 틀리면 오류', async () => {
+  await assert.rejects(A.decodeShare('xyz'));
+  const bad = await A.encodeShare('a', { who: 'nope', pace: 'nope' });
+  const d = await A.decodeShare(bad);
+  assert.equal(d.who, 'adult');
+  assert.equal(d.pace, 'normal');
+});
+
+test('프롬프트: 분석 결과를 넣으면 요약과 표 출력 형식이 포함된다', () => {
+  const res = A.analyze(SAMPLE, SENIOR);
+  const p = A.buildPrompt(SAMPLE, SENIOR, res);
+  assert.match(p, /규칙 분석 요약/);
+  assert.match(p, /\| 일차 \| 시간 \| 장소 \| 변경 이유 \|/);
+  assert.ok(!/규칙 분석 요약/.test(A.buildPrompt(SAMPLE, SENIOR)));
+});

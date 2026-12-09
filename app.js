@@ -56,6 +56,7 @@
     box.classList.toggle('ok', !!(opt && opt.ok));
     undoFn = (opt && opt.undo) || null;
     act.hidden = !undoFn;
+    act.textContent = (opt && opt.actLabel) || '되돌리기';
     box.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { box.hidden = true; undoFn = null; }, 2500);
@@ -117,7 +118,11 @@
         return lines.join('\n');
       } catch (e) { return raw; }
     }
-    if (/\.csv$/i.test(name)) return raw.split(/\r?\n/).map((l) => l.replace(/,/g, ' ').trim()).join('\n');
+    if (/\.csv$/i.test(name)) {
+      const table = A.convertTable(raw, ',');
+      if (table) return table;
+      return raw.split(/\r?\n/).map((l) => l.replace(/,/g, ' ').trim()).join('\n');
+    }
     return raw;
   }
 
@@ -152,7 +157,7 @@
   }
 
   /* ---------- 편집 도구 ---------- */
-  function setText(v) { $('text').value = v; updateStatus(); }
+  function setText(v) { $('text').value = v; updateStatus(); saveDraft(); }
 
   $('sample').onclick = () => {
     const prev = $('text').value;
@@ -182,7 +187,7 @@
   };
 
   $('file').onchange = (e) => { readFile(e.target.files[0]); e.target.value = ''; };
-  $('text').addEventListener('input', () => { updateStatus(); msg(''); });
+  $('text').addEventListener('input', () => { updateStatus(); msg(''); saveDraft(); });
 
   /* ---------- 결과 공통 ---------- */
   const TYPE_LABEL = { sight: '관광', meal: '식사', move: '이동', rest: '휴식', stay: '숙소' };
@@ -484,6 +489,7 @@
     renderSuggestions(res);
     renderGantt(res);
     renderDays(res);
+    renderChecklist(res);
   }
 
   function setLoading(on) {
@@ -499,7 +505,9 @@
     const res = A.analyze(text, opts());
     if (res.empty) { msg("일정 내용을 인식하지 못했어요. '1일차' 같은 제목줄 아래에 활동을 한 줄씩 적어 주세요."); return; }
     msg('');
-    last = { res, text };
+    last = { res, text, o: opts(), checklist: [] };
+    pushHistory(text, last.o);
+    closeRevision();
     filter = { level: 'all', day: 'all' };
 
     // 0.4초 로딩(스켈레톤) 후 결과 표시
@@ -549,15 +557,254 @@
     toast(`${label}를 복사했어요.`, { ok: true });
   }
 
-  $('copy-report').onclick = () => last && copy(A.toMarkdown(last.res), '리포트');
-  $('copy-prompt').onclick = () => last && copy(A.buildPrompt(last.text, opts()), '심화 검토 프롬프트');
+  $('copy-report').onclick = () => last && copy(A.toMarkdown(last.res, checklistSnapshot()), '리포트');
+  $('copy-prompt').onclick = () => last && copy(A.buildPrompt(last.text, last.o, last.res), '심화 검토 프롬프트');
   $('dl-report').onclick = () => {
     if (!last) return;
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([A.toMarkdown(last.res)], { type: 'text/markdown' }));
+    a.href = URL.createObjectURL(new Blob([A.toMarkdown(last.res, checklistSnapshot())], { type: 'text/markdown' }));
     a.download = 'travel-review.md'; a.click(); URL.revokeObjectURL(a.href);
     toast('리포트 파일을 저장했어요.', { ok: true });
   };
+
+
+  /* ---------- 4단계: 저장 · 기록 · 템플릿 · 붙여넣기 ---------- */
+  const DRAFT_KEY = 'tic.draft';
+  const HIST_KEY = 'tic.history';
+  const CHECK_KEY = 'tic.check';
+  const readJSON = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v === null || v === undefined ? d : v; } catch (e) { return d; } };
+  const writeJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* 저장 불가 환경 무시 */ } };
+  const removeKey = (k) => { try { localStorage.removeItem(k); } catch (e) { /* 무시 */ } };
+  const segFor = (id) => document.querySelector(`.seg[data-target="${id}"]`);
+
+  // 입력이 멈추고 0.5초 뒤 현재 일정을 이 브라우저에 저장
+  let draftTimer = null;
+  function saveDraft() {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => {
+      const text = $('text').value;
+      if (text.trim()) writeJSON(DRAFT_KEY, Object.assign({ text, at: Date.now() }, opts()));
+      else removeKey(DRAFT_KEY);
+    }, 500);
+  }
+
+  function restoreDraft() {
+    const d = readJSON(DRAFT_KEY, null);
+    if (!d || !d.text || $('text').value) return;
+    setSeg(segFor('who'), d.who || 'adult');
+    setSeg(segFor('pace'), d.pace || 'normal');
+    setText(d.text);
+    toast('이전에 작성하던 일정을 불러왔어요.', { ok: true, actLabel: '새로 쓰기', undo: () => { setText(''); msg(''); } });
+  }
+
+  // 최근 분석 기록 (최대 5개, 같은 일정은 한 번만)
+  const titleOf = (text) => (text.split('\n').find((l) => l.trim()) || '').replace(/^#+\s*/, '').trim().slice(0, 24) || '제목 없음';
+  function pushHistory(text, o) {
+    const list = readJSON(HIST_KEY, []).filter((h) => h.text !== text);
+    list.unshift({ text, who: o.who, pace: o.pace, at: Date.now(), title: titleOf(text) });
+    writeJSON(HIST_KEY, list.slice(0, 5));
+    renderHistory();
+  }
+  function renderHistory() {
+    const list = readJSON(HIST_KEY, []);
+    $('history').hidden = !list.length;
+    $('history-list').innerHTML = list.map((h, i) => {
+      const d = new Date(h.at);
+      const when = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      return `<button type="button" class="hist-chip" data-i="${i}">${esc(h.title)}<small>${when}</small></button>`;
+    }).join('');
+  }
+  $('history-list').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-i]'); if (!b) return;
+    const h = readJSON(HIST_KEY, [])[+b.dataset.i]; if (!h) return;
+    const prev = $('text').value;
+    setSeg(segFor('who'), h.who);
+    setSeg(segFor('pace'), h.pace);
+    setText(h.text); msg('');
+    toast('기록에서 일정을 불러왔어요.', { ok: true, undo: prev ? () => setText(prev) : null });
+  });
+
+  // 템플릿
+  const TEMPLATES = {
+    day: `# 당일치기 (서울)
+1일차
+09:00 경복궁 관람
+11:00 북촌 한옥마을 산책
+12:30 점심 · 삼청동 칼국수
+14:00 인사동 골목 구경
+16:00 카페 휴식
+18:00 저녁 · 종로 맛집`,
+    '1n': `# 1박 2일 (강릉)
+1일차
+10:00 강릉역 도착
+11:00 안목해변 카페
+12:30 점심 · 초당 순두부
+14:00 경포대 산책
+17:00 숙소 체크인
+18:30 저녁 · 중앙시장
+
+2일차
+09:00 아침 산책
+10:00 오죽헌 관람
+12:00 점심
+13:30 대관령 전망대
+16:00 강릉역 출발`,
+    '2n': `# 2박 3일 (제주)
+1일차
+11:00 제주공항 도착, 렌터카 픽업
+12:30 점심 · 흑돼지
+14:00 협재해수욕장
+16:30 숙소 체크인
+18:30 저녁
+
+2일차
+09:00 성산일출봉
+11:30 점심 · 해녀의집
+13:30 섭지코지
+16:00 카페
+18:30 저녁
+
+3일차
+10:00 체크아웃
+10:30 오름 산책
+12:00 점심
+13:30 공항 이동`,
+    '3n': `# 3박 4일 (부산)
+1일차
+10:00 부산역 도착, 짐 맡기기
+11:00 해운대 해수욕장 산책
+12:30 점심 · 돼지국밥
+14:30 동백섬 누리마루
+17:00 숙소 체크인
+19:00 저녁 · 광안리 해변
+
+2일차
+09:30 감천문화마을
+12:00 점심 · 자갈치시장
+14:00 국제시장 구경
+18:30 저녁
+
+3일차
+09:00 태종대 (이동 1시간)
+11:30 점심
+13:00 흰여울문화마을
+15:30 카페 휴식
+18:30 저녁
+
+4일차
+10:00 체크아웃
+11:00 용두산공원
+12:30 점심
+14:00 부산역 이동, KTX 탑승`,
+  };
+  $('tpl').onchange = (e) => {
+    const v = e.target.value;
+    e.target.value = '';
+    if (!TEMPLATES[v]) return;
+    const prev = $('text').value;
+    setText(TEMPLATES[v]); msg('');
+    toast('템플릿을 넣었어요. 내 일정에 맞게 고쳐 쓰세요.', { ok: true, undo: prev ? () => setText(prev) : null });
+  };
+
+  // 엑셀·구글 시트에서 복사한 표를 "N일차 / 시각 장소" 형식으로 바꿔 붙여넣기
+  $('text').addEventListener('paste', (e) => {
+    const raw = e.clipboardData && e.clipboardData.getData('text/plain');
+    if (!raw || !raw.includes('\t') || raw.split(/\r?\n/).length < 2) return;
+    const converted = A.convertTable(raw, '\t');
+    if (!converted) return;
+    e.preventDefault();
+    const ta = $('text');
+    const prev = ta.value;
+    ta.setRangeText(converted, ta.selectionStart, ta.selectionEnd, 'end');
+    updateStatus(); msg(''); saveDraft();
+    toast('표를 일정 형식으로 바꿔 넣었어요.', { ok: true, undo: () => setText(prev) });
+  });
+
+  /* ---------- 4단계: 개선안 미리보기 ---------- */
+  let rev = null;
+  function closeRevision() { rev = null; $('rev').hidden = true; }
+  function openRevision() {
+    if (!last) return;
+    const r = A.suggestRevision(last.text, last.o);
+    if (r.empty) return toast('개선안을 만들 내용이 부족해요.');
+    rev = r;
+    const keys = Object.keys(A.CAT_LABEL);
+    const sc = (v) => (v === null || v === undefined ? '-' : v);
+    const d = r.after.total - r.before.total;
+    $('rev-scores').innerHTML = `<div class="rev-total"><span>종합</span><b>${r.before.total}</b><span class="arrow" aria-hidden="true">→</span><b>${r.after.total}</b><em class="${d >= 0 ? 'up' : 'down'}">${d >= 0 ? '+' : ''}${d}점</em></div>
+      <div class="rev-cats">${keys.map((k) => `<span>${A.CAT_LABEL[k]} ${sc(r.before.scores[k])}→${sc(r.after.scores[k])}</span>`).join('')}</div>`;
+    const notes = r.notes.length ? r.notes : ['지금 일정은 크게 바꿀 부분이 없어요.'];
+    $('rev-notes').innerHTML = notes.map((n) => `<li>${esc(n)}</li>`).join('');
+    const lines = (arr) => arr.map((l) => `<li class="${/일차$/.test(l.s) && l.s.length < 12 ? 'h' : l.t}">${esc(l.s)}</li>`).join('');
+    $('diff-before').innerHTML = lines(r.original);
+    $('diff-after').innerHTML = lines(r.revised);
+    $('rev').hidden = false;
+    $('rev-open').textContent = '개선안 새로 만들기';
+  }
+  $('rev-open').onclick = openRevision;
+  $('rev-close').onclick = closeRevision;
+  $('rev-apply').onclick = () => {
+    if (!rev) return;
+    const prev = $('text').value;
+    setText(rev.text); msg('');
+    closeRevision();
+    analyze();
+    toast('개선안을 적용하고 다시 분석했어요.', { ok: true, undo: () => { setText(prev); analyze(); } });
+  };
+
+  /* ---------- 4단계: 출발 전 체크리스트 ---------- */
+  const checkState = () => readJSON(CHECK_KEY, {});
+  function renderChecklist(res) {
+    last.checklist = A.checklistFor(last.text, last.o, res);
+    const state = checkState();
+    const groups = {};
+    last.checklist.forEach((it) => { (groups[it.group] = groups[it.group] || []).push(it); });
+    $('checklist').innerHTML = Object.keys(groups).map((g) =>
+      `<h3 class="ck-group">${esc(g)}</h3><ul class="ck-list">${groups[g].map((it) =>
+        `<li><label><input type="checkbox" data-id="${esc(it.id)}"${state[it.id] ? ' checked' : ''}><span>${esc(it.label)}</span></label></li>`).join('')}</ul>`).join('');
+  }
+  $('checklist').addEventListener('change', (e) => {
+    if (e.target.type !== 'checkbox') return;
+    const st = checkState();
+    st[e.target.dataset.id] = e.target.checked;
+    writeJSON(CHECK_KEY, st);
+  });
+  const checklistSnapshot = () => (last && last.checklist ? last.checklist.map((it) => ({ label: it.label, done: !!checkState()[it.id] })) : []);
+
+  /* ---------- 4단계: 공유 링크 ---------- */
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); }
+    catch (e) {
+      const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); ta.remove();
+    }
+  }
+  async function shareLink() {
+    if (!last) return;
+    try {
+      const payload = await A.encodeShare(last.text, last.o);
+      const url = `${location.origin}${location.pathname}#s=${payload}`;
+      await copyText(url);
+      toast(url.length > 8000 ? '공유 링크를 복사했어요. 일정이 길어 링크가 깁니다.' : '공유 링크를 복사했어요.', { ok: true });
+    } catch (e) { toast('공유 링크를 만들지 못했어요.'); }
+  }
+  $('copy-share').onclick = shareLink;
+
+  // 공유 링크(#s=…)로 열면 일정과 조건을 복원하고 바로 분석
+  async function loadShared() {
+    if (!location.hash.startsWith('#s=')) return false;
+    try {
+      const d = await A.decodeShare(location.hash.slice(3));
+      setSeg(segFor('who'), d.who);
+      setSeg(segFor('pace'), d.pace);
+      setText(d.text); msg('');
+      analyze();
+    } catch (e) { msg('공유 링크를 읽지 못했어요. 링크가 잘렸는지 확인해 주세요.'); }
+    return true;
+  }
+
+  renderHistory();
+  loadShared().then((shared) => { if (!shared) restoreDraft(); });
 
   /* ---------- 드래그 앤 드롭 ---------- */
   const drop = $('drop');

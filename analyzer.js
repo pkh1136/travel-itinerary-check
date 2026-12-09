@@ -400,7 +400,7 @@
   const PACE_LABEL = { relaxed: '여유롭게', normal: '보통', packed: '알차게' };
   const LV_LABEL = { high: '중요', mid: '권장', low: '참고' };
 
-  function toMarkdown(res) {
+  function toMarkdown(res, checklist) {
     const P = res.meta.profile;
     const L = [];
     L.push('# 여행 일정 검토 리포트', '');
@@ -417,12 +417,262 @@
       L.push(`- 활동 ${d.stats.sights}개 · 이동 ${d.stats.transports}개` + (d.stats.timeSpan ? ` · ${fmt(d.stats.timeSpan[0])}~${fmt(d.stats.timeSpan[1])}` : ''));
       d.flags.forEach((f) => L.push(`- ⚠ ${f[1]}`));
     });
+    if (checklist && checklist.length) {
+      L.push('', '## 출발 전 체크리스트');
+      checklist.forEach((c) => L.push(`- [${c.done ? 'x' : ' '}] ${c.label}`));
+    }
     L.push('', '_규칙 기반 자동 분석 결과이며 참고용입니다._');
     return L.join('\n');
   }
 
-  function buildPrompt(text, opts) {
+  /* ---------- 4단계: 개선 일정 생성 ---------- */
+  const TIME_STRIP = /^\s*(?:오전|오후)?\s*\d{1,2}(?::\d{2}|시(?:\s*\d{1,2}분|\s*반)?)\s*(?:(?:~|–|-)\s*(?:오전|오후)?\s*\d{1,2}(?::\d{2}|시(?:\s*\d{1,2}분|\s*반)?))?\s*/i;
+  const stripTime = (t) => t.replace(TIME_STRIP, '').trim() || t;
+
+  function newItem(start, body, type) {
+    return { text: body, start, end: null, dur: null, travelMin: null, type: Object.assign({ meal: false, mealLike: false, lunch: false, dinner: false, transport: false, lodging: false, rest: false, sight: false }, type), isNew: true };
+  }
+
+  // 과밀일의 일부를 여유로운 날로 옮기고, 식사·휴식 자리를 채우고, 촉박한 구간을 밀고, 늦은 일정은 예비 후보로 분리
+  function suggestRevision(text, opts) {
     const P = profileOf(opts);
+    const parsed = parse(text);
+    const before = analyze(text, opts);
+    if (before.empty) return { empty: true };
+    const days = parsed.days.map((d) => ({ n: d.n, title: d.title, items: d.items.map((i) => Object.assign({}, i, { moved: false, edited: false })) }));
+    const notes = [];
+    const warnOf = (idx) => (idx === 0 || idx === days.length - 1 ? P.warn - 1 : P.warn);
+    const sightsOf = (d) => d.items.filter((i) => i.type.sight && !i.moved).length;
+    const extras = days.map(() => []); // 옮겨 온 항목
+    const originalRefs = days.map((d) => ({ title: d.title, items: d.items.slice() }));
+
+    // 1) 과밀일: 시각 없는 관광 항목 → 나머지 순으로 가장 여유로운 날에 옮김 (옮기는 양은 절반 이하, 최대 2개)
+    days.forEach((d, idx) => {
+      const over = sightsOf(d) - warnOf(idx);
+      if (over <= 0) return;
+      const candidates = d.items.filter((i) => i.type.sight && !i.moved);
+      const count = Math.min(2, over, Math.max(1, Math.floor(sightsOf(d) / 2)));
+      const pick = candidates.slice(-count);
+      pick.forEach((item) => {
+        const target = days.map((o, j) => ({ o, j, s: sightsOf(o) + extras[j].length })).filter((x) => x.j !== idx).sort((a, b) => a.s - b.s)[0];
+        if (!target) return;
+        item.moved = true;
+        extras[target.j].push({ item, from: d.n });
+      });
+      if (pick.length) {
+        const to = days.find((o, j) => extras[j].some((e) => e.from === d.n));
+        notes.push(`${d.n}일차의 관광 ${pick.length}개를 여유로운 날로 옮겼어요${to ? ` (${to.n}일차)` : ''}`);
+      }
+    });
+
+    // 2) 식사 자리 · 3) 휴식 자리 (시각이 있는 빈 자리에만 추가)
+    days.forEach((d, idx) => {
+      const isLast = idx === days.length - 1;
+      const items = d.items.filter((i) => !i.moved);
+      if (items.length < (isLast ? 5 : 3)) return;
+      const timed = items.filter((i) => i.start !== null);
+      const lastEnd = timed.length ? Math.max(...timed.map((i) => (i.end !== null ? i.end : i.start))) : null;
+      const hasLunch = items.some((i) => i.type.lunch || (i.type.meal && inWin(i, LUNCH_WIN)));
+      const hasDinner = items.some((i) => i.type.dinner || (i.type.meal && inWin(i, DINNER_WIN)));
+      const hasRest = items.some((i) => i.type.rest);
+      const busyAt = (m) => timed.some((i) => i.start <= m && (i.end !== null ? i.end : i.start + 30) > m);
+      if (!hasLunch && !(isLast && lastEnd !== null && lastEnd < 12.5 * 60) && !busyAt(12 * 60)) {
+        d.items.push(newItem(12 * 60, '점심 (장소 미정) (제안)', { meal: true, lunch: true }));
+        notes.push(`${d.n}일차에 점심 자리를 넣었어요`);
+      }
+      if (!hasDinner && !isLast && !busyAt(18 * 60)) {
+        d.items.push(newItem(18 * 60, '저녁 (장소 미정) (제안)', { meal: true, dinner: true }));
+        notes.push(`${d.n}일차에 저녁 자리를 넣었어요`);
+      }
+      if (sightsOf(d) >= warnOf(idx) && !hasRest && !busyAt(15 * 60)) {
+        d.items.push(Object.assign(newItem(15 * 60, '카페·휴식 1시간 (제안)', { rest: true }), { dur: 60 }));
+        notes.push(`${d.n}일차 오후에 휴식 자리를 넣었어요`);
+      }
+    });
+
+    // 4) 촉박한 구간은 뒤 일정을 30분 뒤로, 그래도 늦으면 마지막 관광을 예비 후보로
+    days.forEach((d) => {
+      d.items.sort((a, b) => (a.start === null ? 1e9 : a.start) - (b.start === null ? 1e9 : b.start));
+      let shifted = 0;
+      for (let k = 0; k < d.items.length - 1; k++) {
+        const a = d.items[k], b = d.items[k + 1];
+        if (a.moved || b.moved || a.start === null || b.start === null || a.isNew && b.isNew) continue;
+        const aEnd = a.end !== null ? a.end : a.dur ? a.start + a.dur : null;
+        const from = aEnd !== null ? aEnd : a.start;
+        const need = from + 30;
+        if (b.start >= need || a.type.transport || b.type.transport) continue;
+        const delta = need - b.start;
+        const newStart = b.start + delta;
+        b.start = newStart;
+        if (b.end !== null) b.end += delta;
+        b.edited = true;
+        shifted++;
+      }
+      if (shifted) notes.push(`${d.n}일차 촉박한 구간 ${shifted}곳을 30분씩 뒤로 밀었어요`);
+      const late = d.items.filter((i) => i.start !== null && !i.moved).reduce((m, i) => Math.max(m, i.end !== null ? i.end : i.start), 0);
+      if (late > P.lateEnd) {
+        const lastSight = [...d.items].reverse().find((i) => i.type.sight && i.start !== null && !i.moved);
+        if (lastSight) {
+          lastSight.start = null; lastSight.end = null; lastSight.edited = true; lastSight.reserve = true;
+          notes.push(`${d.n}일차 늦은 일정 1개를 예비 후보로 분리했어요`);
+        }
+      }
+    });
+
+    // 줄 만들기
+    const lineFor = (it) => {
+      if (it.reserve) return `[예비 후보] ${stripTime(it.text)}`;
+      if ((it.edited || it.isNew) && it.start !== null) return `${fmt(it.start)}${it.end !== null ? '–' + fmt(it.end) : ''} ${stripTime(it.text)}`;
+      return it.text;
+    };
+    const original = [];
+    const revised = [];
+    parsed.pre.forEach((t) => { original.push({ s: t, t: 'same' }); revised.push({ s: t, t: 'same' }); });
+    originalRefs.forEach((od) => {
+      original.push({ s: od.title, t: 'same' });
+      od.items.forEach((it) => original.push({ s: it.text, t: it.moved ? 'del' : 'same' }));
+    });
+    days.forEach((d, idx) => {
+      revised.push({ s: d.title, t: 'same' });
+      d.items.forEach((it) => {
+        if (it.moved) return;
+        const t = it.isNew ? 'add' : it.edited ? 'edit' : 'same';
+        revised.push({ s: lineFor(it), t });
+      });
+      extras[idx].forEach(({ item, from }) => {
+        revised.push({ s: `${stripTime(item.text)} (제안: ${from}일차에서 옮김)`, t: 'move' });
+      });
+    });
+    const outText = revised.map((l) => l.s).join('\n');
+    const after = analyze(outText, opts);
+    const pack = (r) => ({ total: r.total, scores: Object.assign({}, r.scores) });
+    return { text: outText, original, revised, notes, before: pack(before), after: pack(after) };
+  }
+
+  /* ---------- 4단계: 표·CSV 붙여넣기 변환 ---------- */
+  function parseRows(raw, delim) {
+    const rows = [];
+    let row = [], cell = '', q = false;
+    const s = String(raw || '').replace(/\r/g, '');
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (q) {
+        if (ch === '"' && s[i + 1] === '"') { cell += '"'; i++; }
+        else if (ch === '"') q = false;
+        else cell += ch;
+      } else if (ch === '"' && cell === '') q = true;
+      else if (ch === delim) { row.push(cell); cell = ''; }
+      else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += ch;
+    }
+    if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+    return rows;
+  }
+
+  // 열 이름(일차·시간·장소·메모)을 찾아 "N일차 / 시각 장소 (메모)" 줄로 바꾼다. 인식 못 하면 null.
+  function convertTable(raw, delim) {
+    const rows = parseRows(raw, delim).filter((r) => r.some((c) => c.trim()));
+    if (rows.length < 2) return null;
+    const head = rows[0].map((c) => c.trim());
+    const col = (re) => head.findIndex((h) => re.test(h));
+    const ci = { day: col(/^(일차|날짜|일자|day|date)$/i), time: col(/^(시간|시각|time|start)$/i), place: col(/^(장소|활동|내용|일정|명칭|place|activity|title)$/i), memo: col(/^(메모|비고|memo|note|설명|교통|이동)$/i) };
+    if (ci.place < 0 && ci.time < 0) return null;
+    const dayMap = new Map();
+    let cur = 1;
+    const out = [];
+    let lastDay = null;
+    rows.slice(1).forEach((r) => {
+      const get = (k) => (ci[k] >= 0 ? (r[ci[k]] || '').trim() : '');
+      const dayRaw = get('day');
+      let n = cur;
+      if (dayRaw) {
+        const m = /^(\d+)\s*일?\s*차?$/.exec(dayRaw);
+        if (m) n = +m[1];
+        else { if (!dayMap.has(dayRaw)) dayMap.set(dayRaw, dayMap.size + 1); n = dayMap.get(dayRaw); }
+      }
+      cur = n;
+      if (n !== lastDay) { out.push(`${n}일차`); lastDay = n; }
+      let time = get('time');
+      if (/^\d{1,2}$/.test(time)) time = `${time.padStart(2, '0')}:00`;
+      const place = get('place'), memo = get('memo');
+      if (!time && !place) return;
+      out.push([time, place || '(장소 미정)'].filter(Boolean).join(' ') + (memo ? ` (${memo})` : ''));
+    });
+    return out.join('\n');
+  }
+
+  /* ---------- 4단계: 출발 전 체크리스트 ---------- */
+  function checklistFor(text, opts, res) {
+    const P = profileOf(opts);
+    const all = String(text || '');
+    const overseas = /공항|항공|비행|여권|해외|일본|도쿄|오사카|후쿠오카|방콕|홍콩|파리|뉴욕|괌|다낭|타이페이|유럽/.test(all);
+    const items = [];
+    const add = (group, label) => items.push({ id: group + ':' + label, group, label });
+    add('예약', '인기 식당·입장권 예약 확인');
+    if (res && res.days.some((d) => d.stats.transports > 0)) add('교통', '기차·버스·항공 시간표와 예약 확인');
+    if (res && res.days.length >= 2) add('숙소', '숙소 체크인·체크아웃 시간 확인');
+    if (overseas) { add('준비물', '여권 유효기간·비자 확인'); add('준비물', '환전·eSIM(로밍) 준비'); add('준비물', '여행자 보험 가입'); }
+    else add('준비물', '신분증·교통카드 챙기기');
+    if (P.who === 'senior') { add('동행', '복용 약·건강보험 카드 챙기기'); add('동행', '걷기 편한 신발과 이동 수단 확인'); }
+    if (P.who === 'kid') { add('동행', '아이 간식·여벌 옷·상비약'); add('동행', '유모차·휴식 장소 확인'); }
+    const m = /(\d{1,2})\s*월/.exec(all);
+    const month = m ? +m[1] : null;
+    if (month && [12, 1, 2].includes(month)) add('계절', '방한용품(외투·장갑·핫팩)');
+    if (month && [6, 7, 8].includes(month)) add('계절', '우산·선크림·물');
+    if (!/비|우천|실내/.test(all)) add('계절', '우천 대비 우산과 실내 대안');
+    add('준비물', '예산·카드 한도 확인');
+    return items;
+  }
+
+  /* ---------- 4단계: 공유 링크 인코딩 (해시에 담으며 서버로 전송되지 않음) ---------- */
+  const b64url = (bytes) => {
+    let s = '';
+    bytes.forEach((b) => { s += String.fromCharCode(b); });
+    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
+  const fromB64url = (str) => {
+    const s = atob(str.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(str.length / 4) * 4, '='));
+    return Uint8Array.from(s, (c) => c.charCodeAt(0));
+  };
+
+  async function encodeShare(text, opts) {
+    const json = new TextEncoder().encode(JSON.stringify({ t: text, w: opts.who, p: opts.pace }));
+    if (typeof CompressionStream === 'function') {
+      const stream = new Blob([json]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+      return 'c.' + b64url(new Uint8Array(await new Response(stream).arrayBuffer()));
+    }
+    return 'p.' + b64url(json);
+  }
+
+  async function decodeShare(payload) {
+    const [kind, body] = String(payload || '').split('.');
+    if (!body || !/^[cp]$/.test(kind)) throw new Error('공유 링크 형식이 아니에요.');
+    let bytes = fromB64url(body);
+    if (kind === 'c') {
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+    const obj = JSON.parse(new TextDecoder().decode(bytes));
+    const who = ['adult', 'senior', 'kid'].includes(obj.w) ? obj.w : 'adult';
+    const pace = ['relaxed', 'normal', 'packed'].includes(obj.p) ? obj.p : 'normal';
+    return { text: String(obj.t || ''), who, pace };
+  }
+
+  function buildPrompt(text, opts, res) {
+    const P = profileOf(opts);
+    let summary = '';
+    if (res && !res.empty) {
+      const top = res.suggestions.slice(0, 5).map((x) => `- [${LV_LABEL[x.level]}] ${x.title}`).join('\n');
+      const gaps = res.suggestions.filter((x) => /빈 시간|과밀/.test(x.title)).map((x) => `- ${x.title}`).join('\n');
+      const sc = Object.keys(CAT_LABEL).map((k) => `${CAT_LABEL[k]} ${res.scores[k] === null ? '평가 불가' : res.scores[k] + '점'}`).join(', ');
+      summary = `
+
+[규칙 분석 요약 (참고용)]
+- 종합 ${res.total}점 · ${sc}
+- 주요 제안 상위 5개:
+${top || '- 없음'}${gaps ? `\n- 빈 시간·과밀일:\n${gaps}` : ''}
+위 문제는 이미 확인된 내용이니 같은 설명을 반복하지 말고, 개선안을 만드는 데 집중해 주세요.`;
+    }
     return `당신은 경험 많은 여행 플래너입니다. 아래 여행 일정을 검토하고 평가해 주세요.
 
 [여행 조건]
@@ -436,11 +686,17 @@
 4. 개선된 일정 예시
 5. 현지 운영시간·휴무일·예약 필요 여부 등 확인해야 할 사항
 
+[출력 형식]
+- 변경 사항은 표로 정리: | 일차 | 시간 | 장소 | 변경 이유 |
+- 개선된 전체 일정은 "N일차" 제목 아래 "시각 장소" 형식의 목록으로 작성
+- 확실하지 않은 영업시간·요금은 "확인 필요"로 표시${summary}
+
 [여행 일정]
 ${text.trim()}`;
   }
 
-  const api = { analyze, parse, extractTimes, gradeOf, toMarkdown, buildPrompt, CAT_LABEL, WHO_LABEL, PACE_LABEL, LV_LABEL, fmt };
+  const api = { analyze, parse, extractTimes, gradeOf, toMarkdown, buildPrompt, CAT_LABEL, WHO_LABEL, PACE_LABEL, LV_LABEL, fmt,
+    suggestRevision, convertTable, parseRows, checklistFor, encodeShare, decodeShare, stripTime };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Analyzer = api;
 })(typeof window !== 'undefined' ? window : globalThis);
