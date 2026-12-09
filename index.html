@@ -88,7 +88,7 @@
       <div class="toolbar" role="toolbar" aria-label="일정 편집 도구">
         <button type="button" class="tool" id="sample"><svg class="ic"><use href="#i-sparkle"/></svg>예시 불러오기</button>
         <label class="tool" for="file"><svg class="ic"><use href="#i-upload"/></svg>파일 열기</label>
-        <input type="file" id="file" accept=".txt,.md,.csv,.json,text/plain" hidden>
+        <input type="file" id="file" accept=".txt,.md,.csv,.json,.pptx,.pdf,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation" hidden>
         <button type="button" class="tool" id="add-day"><svg class="ic"><use href="#i-plus"/></svg>일차 추가</button>
         <button type="button" class="tool danger" id="clear"><svg class="ic"><use href="#i-trash"/></svg>지우기</button>
       </div>
@@ -104,7 +104,7 @@
         <span id="st-lines">0줄</span>
         <span id="st-days">인식된 일차 0</span>
         <span class="grow"></span>
-        <span class="hint">파일을 끌어다 놓을 수 있어요</span>
+        <span class="hint">.txt · .md · .csv · .json · .pptx · .pdf 파일을 끌어다 놓을 수 있어요</span>
       </div>
       <div class="drop-overlay" id="drop-overlay" hidden>여기에 놓으면 불러와요</div>
     </div>
@@ -159,6 +159,7 @@
 </footer>
 
 <script src="analyzer.js"></script>
+<script src="attach.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

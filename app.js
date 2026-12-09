@@ -121,6 +121,8 @@
 
   function readFile(f) {
     if (!f) return;
+    const kind = window.Attach.kindOf(f.name);
+    if (kind) return readDocument(f, kind);
     if (f.size > 1024 * 1024) return msg('파일이 너무 큽니다(최대 1MB).');
     const r = new FileReader();
     r.onload = () => {
@@ -130,6 +132,21 @@
     };
     r.onerror = () => msg('파일을 읽지 못했습니다.');
     r.readAsText(f, 'utf-8');
+  }
+
+  // PPTX / PDF: 브라우저 안에서 텍스트만 추출해 입력창에 넣는다
+  async function readDocument(f, kind) {
+    if (f.size > 15 * 1024 * 1024) return msg('파일이 너무 큽니다(최대 15MB).');
+    const label = kind === 'pdf' ? 'PDF' : 'PPT';
+    toast(`${label} 파일에서 글자를 읽고 있어요…`);
+    try {
+      const text = await window.Attach.extract(f);
+      setText(text);
+      msg('');
+      toast(`'${f.name}'에서 ${text.split('\n').filter((l) => l.trim()).length}줄을 가져왔어요. 내용을 확인하고 분석해 주세요.`, { ok: true });
+    } catch (e) {
+      msg(`${label} 파일을 읽지 못했어요. ${e.message || ''}`.trim());
+    }
   }
 
   /* ---------- 편집 도구 ---------- */
