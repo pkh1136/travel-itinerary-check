@@ -1,7 +1,8 @@
 /* 여행 일정 분석 엔진 — 브라우저/Node 공용, 외부 전송 없음 */
 (function (root) {
   const KW = {
-    meal: /(아침|조식|점심|런치|저녁|디너|식사|맛집|브런치|레스토랑|식당|먹거리|먹방|야식|breakfast|lunch|dinner|brunch|restaurant)/i,
+    meal: /(아침|조식|점심|런치|저녁|디너|식사|맛집|브런치|레스토랑|식당|먹거리|먹방|야식|breakfast|lunch|dinner|brunch|restaurant|국밥|밀면|냉면|칼국수|국수|회(?![의전])|횟집|초밥|라멘|고기|삼겹살|갈비|치킨|파스타|피자|버거|분식|떡볶이|씨앗호떡|호떡|어묵|빵집|베이커리|디저트|먹자골목|푸드코트|야시장)/i,
+    mealLike: /(시장|골목)/,
     lunch: /(점심|런치|브런치|lunch|brunch)/i,
     dinner: /(저녁|디너|야식|dinner)/i,
     transport: /(이동|출발|도착|버스|지하철|기차|ktx|srt|택시|비행기|항공|공항|비행|렌터카|렌트|페리|환승|열차|전철|flight|train|taxi|bus|subway|airport|transfer)/i,
@@ -13,21 +14,36 @@
     prep: /(보험|환전|유심|esim|로밍|여권|비자|준비물|트래블)/i,
   };
 
+  // 주요 도시 권역 사전 — 장소명이 사전에 있을 때만 판정(없으면 판정하지 않음). 현재 부산만 보유.
+  const REGIONS = {
+    부산: [
+      ['해운대·광안리', /해운대|동백섬|광안리|미포|청사포|기장|해변열차|블루라인|달맞이|마린시티|누리마루|송정/],
+      ['남포·중구·영도', /남포|국제시장|자갈치|용두산|BIFF|보수동|부산타워|흰여울|영도|태종대|깡통시장|중앙동|감천/],
+      ['남구(이기대·오륙도)', /이기대|오륙도|UN기념공원|UN 기념공원|광안대교/],
+      ['서면·부산진', /서면|부산진|전포|부전/],
+    ],
+  };
+
   const DAY_RE = /^\s*(?:#{1,6}\s*)?(?:\**)\s*(?:day\s*0?(\d+)|0?(\d+)\s*일\s*차|0?(\d+)\s*일\s*째|0?(\d+)\s*일\s*(?=[:：\-–—(\[]|$))/i;
+  const TRAVEL_MEMO = /\(\s*(?:이동|도보|소요)[^)]*\)/;
+  const LUNCH_WIN = [11.5 * 60, 13.5 * 60];   // 11:30~13:30
+  const DINNER_WIN = [17.5 * 60, 19.5 * 60];  // 17:30~19:30
+  const LUNCH_CHECK = [11 * 60, 14 * 60];     // 시장·골목 식사 추정 범위
+  const DINNER_CHECK = [17 * 60, 20 * 60];
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const fmt = (m) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
 
   /* ---------- 시간 추출 ---------- */
   function extractTimes(line) {
-    const re = /(오전|오후|am|pm)?\s*(\d{1,2})(?::(\d{2})|시\s*(?:(\d{1,2})\s*분|(반))?(?!간))\s*(am|pm)?/gi;
+    const re = /(오전|오후|am|pm)?\s*(\d{1,2})(?::(\d{2})|시\s*(?:(\d{1,2})\s*분|(반))?(?!간)|(?=\s*(?:am|pm)))\s*(am|pm)?/gi;
     const out = [];
     let m;
     while ((m = re.exec(line))) {
       let h = +m[2];
       let min = m[3] ? +m[3] : m[4] ? +m[4] : m[5] ? 30 : 0;
       const mark = (m[1] || m[6] || '').toLowerCase();
-      if (!m[3] && !/시/.test(m[0])) continue;
+      if (!m[3] && !/시/.test(m[0]) && !mark) continue; // '2pm'처럼 시·콜론 없이 오전/오후만 있는 표기도 허용
       if (h > 24 || min > 59) continue;
       if ((mark === '오후' || mark === 'pm') && h < 12) h += 12;
       if ((mark === '오전' || mark === 'am') && h === 12) h = 0;
@@ -41,6 +57,14 @@
     if (!m) return null;
     if (m[1]) return Math.round(+m[1] * 60 + (m[2] ? +m[2] : 0));
     return +m[3];
+  }
+
+  // 괄호 속 이동 메모 "(이동 1시간)"은 유형 판정에서 빼고, 이동시간으로 따로 저장
+  function splitTravelMemo(t) {
+    const m = TRAVEL_MEMO.exec(t);
+    if (!m) return { main: t, travelMin: null };
+    const main = (t.slice(0, m.index) + ' ' + t.slice(m.index + m[0].length)).replace(/\s+/g, ' ').trim();
+    return { main, travelMin: extractDuration(m[0]) };
   }
 
   /* ---------- 파싱 ---------- */
@@ -61,27 +85,28 @@
       const t = raw.replace(/^\s*(?:[-*•·▶▷■□●○✔✅📍]|\d+[.)])\s*/, '').trim();
       if (!t) continue;
       if (!cur) { pre.push(t); continue; }
-      const times = extractTimes(t);
+      const { main, travelMin } = splitTravelMemo(t);
+      const times = extractTimes(main);
       const type = {
-        meal: KW.meal.test(t),
-        lunch: KW.lunch.test(t),
-        dinner: KW.dinner.test(t),
-        transport: KW.transport.test(t),
-        lodging: KW.lodging.test(t),
-        rest: KW.rest.test(t),
+        meal: KW.meal.test(main),
+        mealLike: KW.mealLike.test(main),
+        lunch: KW.lunch.test(main),
+        dinner: KW.dinner.test(main),
+        transport: KW.transport.test(main),
+        lodging: KW.lodging.test(main),
+        rest: KW.rest.test(main),
       };
       type.sight = !(type.meal || type.transport || type.lodging || type.rest);
-      const dur = extractDuration(t);
       cur.items.push({
         text: t,
         start: times.length ? times[0] : null,
         end: times.length > 1 ? times[1] : null,
-        dur,
+        dur: extractDuration(main),
+        travelMin,
         type,
       });
     }
     if (!days.length) {
-      const items = [];
       // 헤더가 없으면 전체를 1일차로 간주
       const fake = parse('Day 1\n' + text);
       return { days: fake.days.length ? fake.days : [], pre: [], noHeader: true };
@@ -97,28 +122,51 @@
     const gentle = who === 'senior' || who === 'kid';
     if (gentle) warn -= 1;
     return {
-      pace, who, gentle, warn, high: warn + 2,
+      pace, who, gentle, warn,
       lateEnd: gentle ? 21 * 60 : 22.5 * 60,
       earlyStart: gentle ? 8 * 60 : 6.5 * 60,
       spanMax: gentle ? 11 * 60 : 14 * 60,
+      gapMin: gentle ? 150 : 180,
     };
   }
+
+  // 제목 줄(첫 일차 이전)에서 N박 M일·동행 키워드 읽기
+  function parseTitleMeta(preLines) {
+    const s = preLines.join(' ');
+    const nights = /(\d+)\s*박/.exec(s);
+    const days = /(\d+)\s*일(?!차)/.exec(s);
+    let companion = null, word = null;
+    const sen = /부모님?|어르신|할머니|할아버지|어머니|아버지/.exec(s);
+    const kid = /아이|아기|어린이|자녀|유아|키즈/.exec(s);
+    if (sen) { companion = 'senior'; word = sen[0]; }
+    else if (kid) { companion = 'kid'; word = kid[0]; }
+    return { nights: nights ? +nights[1] : null, days: days ? +days[1] : null, companion, word };
+  }
+
+  const inWin = (it, [ws, we]) => it.start !== null && it.start >= ws && it.start < we;
 
   function analyze(text, opts) {
     const P = profileOf(opts);
     const parsed = parse(text);
     const days = parsed.days;
     const all = String(text || '');
-    const res = { days: [], scores: {}, total: null, suggestions: [], strengths: [], breakdown: [], meta: { profile: P, noHeader: parsed.noHeader, dayCount: days.length } };
+    const title = parseTitleMeta(parsed.pre);
+    const res = {
+      days: [], scores: {}, total: null, suggestions: [], strengths: [], breakdown: [],
+      meta: { profile: P, noHeader: parsed.noHeader, dayCount: days.length, title,
+        companionHint: title.companion && title.companion !== P.who ? title.companion : null },
+    };
     if (!days.length || days.every((d) => !d.items.length)) {
       res.empty = true;
       return res;
     }
 
     const pens = { density: [], buffer: [], meal: [], move: [] };
-    let anyTime = false, totalItems = 0, totalTransport = 0;
+    let anyTime = false;
     const sug = [];
-    const add = (level, title, detail, day) => sug.push({ level, title, detail, day: day || null });
+    const add = (level, title, detail, day) => { const o = { level, title, detail, day: day || null }; sug.push(o); return o; };
+    const overloaded = []; // 과밀일: 옮길 날짜는 전체 일정을 본 뒤 채운다
+    const hasTimes = days.some((d) => d.items.some((i) => i.start !== null));
 
     days.forEach((d, idx) => {
       const items = d.items;
@@ -128,11 +176,14 @@
       const bd = (cat, pts, reason) => { dp[cat] += pts; res.breakdown.push({ day: d.n, category: cat, points: pts, reason }); };
       const sights = items.filter((i) => i.type.sight).length;
       const transports = items.filter((i) => i.type.transport).length;
-      const hasLunch = items.some((i) => i.type.lunch);
-      const hasDinner = items.some((i) => i.type.dinner);
-      const hasRest = items.some((i) => i.type.rest);
       const timed = items.filter((i) => i.start !== null);
-      totalItems += items.length; totalTransport += transports;
+      const mealIn = (win) => items.some((i) => i.type.meal && inWin(i, win));
+      const likeIn = (win) => items.some((i) => i.type.mealLike && inWin(i, win));
+      const hasLunch = items.some((i) => i.type.lunch) || mealIn(LUNCH_WIN);
+      const hasDinner = items.some((i) => i.type.dinner) || mealIn(DINNER_WIN);
+      const lunchSoft = !hasLunch && likeIn(LUNCH_CHECK);   // 시장·골목에서 점심 추정
+      const dinnerSoft = !hasDinner && likeIn(DINNER_CHECK);
+      const hasRest = items.some((i) => i.type.rest);
       if (timed.length) anyTime = true;
 
       // 밀도
@@ -140,11 +191,11 @@
       if (sights > warn + 2) {
         bd('density', Math.min(70, 30 + 6 * (sights - warn - 2)), '활동 수가 권장 기준을 크게 넘음');
         flags.push(['high', `관광·활동이 ${sights}개로 매우 많습니다 (권장 ${warn}개 이하).`]);
-        add('high', `${d.n}일차: 일정이 과밀합니다`, `활동 ${sights}개는 ${P.gentle ? '동행자 특성상 ' : ''}소화하기 어렵습니다. 우선순위가 낮은 ${sights - warn}개 정도를 빼거나 다른 날로 옮겨 보세요.`, d.n);
+        overloaded.push({ sug: add('high', `${d.n}일차: 일정이 과밀합니다`, '', d.n), n: d.n, sights, warn });
       } else if (sights > warn) {
         bd('density', 14 + 4 * (sights - warn - 1), '활동 수가 권장 기준을 넘음');
         flags.push(['mid', `활동 ${sights}개 — 다소 빡빡합니다 (권장 ${warn}개 이하).`]);
-        add('mid', `${d.n}일차: 활동 수가 많은 편입니다`, `${sights}개 중 '꼭 가고 싶은 곳' 2~3개만 남기고 나머지는 예비 후보로 두면 여유가 생깁니다.`, d.n);
+        overloaded.push({ sug: add('mid', `${d.n}일차: 활동 수가 많은 편입니다`, '', d.n), n: d.n, sights, warn });
       } else if (sights === 0 && !isFirst && !isLast) {
         bd('density', 12, '계획된 활동이 없음');
         flags.push(['mid', '뚜렷한 활동이 없습니다.']);
@@ -192,12 +243,37 @@
         flags.timeSpan = [first, last];
       }
 
+      // 빈 시간 (종료 시각을 모르면 관람을 1시간으로 가정)
+      // 시각 있는 항목끼리 짝지어 보되, 사이에 끼인 줄(시각 없는 식사·휴식 포함)도 함께 본다
+      const tIdx = items.map((x, i) => (x.start !== null ? i : -1)).filter((i) => i >= 0);
+      for (let k = 0; k < tIdx.length - 1; k++) {
+        const a = items[tIdx[k]], b = items[tIdx[k + 1]];
+        if (b.start < a.start) continue;
+        const aEnd = a.end !== null ? a.end : a.dur ? a.start + a.dur : null;
+        const approx = aEnd === null;
+        const from = approx ? a.start + 60 : aEnd;
+        const len = b.start - from;
+        if (len < P.gapMin) continue;
+        const eating = items.slice(tIdx[k] + 1, tIdx[k + 1]).some((x) => x.type.meal || x.type.rest);
+        if (eating) continue;
+        const coversLunch = from < LUNCH_WIN[1] && b.start > LUNCH_WIN[0];
+        const coversDinner = from < DINNER_WIN[1] && b.start > DINNER_WIN[0];
+        const where = coversLunch ? ' 특히 점심 시간(11:30~13:30)이 비어 있어요.' : coversDinner ? ' 특히 저녁 시간(17:30~19:30)이 비어 있어요.' : '';
+        add('low', `${d.n}일차: ${fmt(approx ? a.start : from)}~${fmt(b.start)} 빈 시간이 있습니다`,
+          `${approx ? '종료 시각이 없어 관람을 1시간으로 보고 계산했어요. ' : ''}약 ${Math.floor(len / 60)}시간${len % 60 ? ' ' + (len % 60) + '분' : ''} 동안 계획이 없어요. 식사·휴식·근처 일정을 넣어 보세요.${where}`, d.n);
+      }
+
       // 식사·휴식
+      const lastEnd = timed.length ? Math.max(...timed.map((i) => (i.end !== null ? i.end : i.start))) : null;
+      const lunchNeeded = !(isLast && lastEnd !== null && lastEnd < 12.5 * 60); // 마지막 날 12:30 전에 끝나면 점심 불필요
       if (items.length >= (isLast ? 5 : 3)) {
-        if (!hasLunch) { bd('meal', 9, '점심 계획 없음'); flags.push(['mid', '점심 계획이 없습니다.']); }
-        if (!hasDinner && !isLast) { bd('meal', 9, '저녁 계획 없음'); flags.push(['mid', '저녁 계획이 없습니다.']); }
-        if (!hasLunch || (!hasDinner && !isLast))
-          add('mid', `${d.n}일차: 식사 계획이 비어 있습니다`, `${!hasLunch ? '점심' : ''}${!hasLunch && !hasDinner ? '·' : ''}${!hasDinner && !isLast ? '저녁' : ''} 장소를 동선 근처로 미리 정해 두면 시간 낭비와 웨이팅을 줄일 수 있습니다.`, d.n);
+        const noLunch = !hasLunch && lunchNeeded && !lunchSoft;
+        const noDinner = !hasDinner && !isLast && !dinnerSoft;
+        if (noLunch) { bd('meal', 9, '점심 계획 없음'); flags.push(['mid', '점심 계획이 없습니다.']); }
+        if (noDinner) { bd('meal', 9, '저녁 계획 없음'); flags.push(['mid', '저녁 계획이 없습니다.']); }
+        if (lunchSoft || dinnerSoft) add('low', `${d.n}일차: 식사를 시장·골목에서 해결할 계획이라면 명시해 두세요`, '시장·골목 방문이 식사 시간에 있어요. 식사 장소가 정해져 있다면 이름을 적어 두면 더 정확해집니다.', d.n);
+        if (noLunch || noDinner)
+          add('mid', `${d.n}일차: 식사 계획이 비어 있습니다`, `${noLunch ? '점심' : ''}${noLunch && noDinner ? '·' : ''}${noDinner ? '저녁' : ''} 장소를 동선 근처로 미리 정해 두면 시간 낭비와 웨이팅을 줄일 수 있습니다.`, d.n);
       }
       if (sights >= warn && !hasRest) {
         bd('meal', 8, '활동이 많은데 휴식 없음');
@@ -205,8 +281,8 @@
         add('mid', `${d.n}일차: 휴식 시간이 없습니다`, '활동이 많은 날에는 카페·숙소 복귀 등 1~2시간의 휴식을 오후에 넣어 주세요.', d.n);
       }
 
-      // 이동
-      const moveMin = items.filter((i) => i.type.transport && i.dur).reduce((s, i) => s + i.dur, 0);
+      // 이동 (괄호 이동 메모 포함)
+      const moveMin = items.reduce((s, i) => s + (i.type.transport && i.dur ? i.dur : 0) + (i.travelMin || 0), 0);
       if (items.length >= 4 && transports / items.length > 0.5) {
         bd('move', 14, '이동 비중이 큼');
         flags.push(['mid', `일정의 ${Math.round((transports / items.length) * 100)}%가 이동입니다.`]);
@@ -221,8 +297,33 @@
         add('mid', `${d.n}일차: 이동 시간이 깁니다`, `하루 이동 ${Math.round(moveMin / 60 * 10) / 10}시간은 피로가 큽니다. 숙소를 옮기거나 목적지를 줄이는 방안을 고려하세요.`, d.n);
       }
 
+      // 권역 왕복 (사전에 있는 장소만 판정)
+      const cityKey = Object.keys(REGIONS).find((c) => all.includes(c));
+      if (cityKey) {
+        const seq = [];
+        timed.filter((i) => i.type.sight).forEach((i) => {
+          const r = REGIONS[cityKey].find(([, re]) => re.test(i.text));
+          if (r && seq[seq.length - 1] !== r[0]) seq.push(r[0]);
+        });
+        const changes = Math.max(0, seq.length - 1);
+        if (changes >= 3) {
+          bd('move', 8, '권역을 자주 오가는 동선');
+          add('mid', `${d.n}일차: 권역을 자주 오가요`, `${seq.join(' → ')} 순으로 ${changes}번 옮겨 다녀요. 같은 권역끼리 묶으면 이동 시간과 피로가 줄어요.`, d.n);
+        }
+      }
+
       Object.keys(pens).forEach((k) => pens[k].push(dp[k]));
       res.days.push({ n: d.n, title: d.title, items, flags, stats: { sights, transports, hasLunch, hasDinner, hasRest, timed: timed.length, timeSpan: flags.timeSpan || null } });
+    });
+
+    // 과밀일 제안: 가장 여유로운 날과 옮길 개수를 실제 일정으로 계산 (옮기는 양은 절반 이하)
+    overloaded.forEach(({ sug: s, n, sights, warn }) => {
+      const others = res.days.filter((o) => o.n !== n).map((o) => ({ n: o.n, sights: o.stats.sights })).sort((a, b) => a.sights - b.sights);
+      const target = others[0];
+      const count = Math.min(2, Math.max(1, sights - warn), Math.max(1, Math.floor(sights / 2)));
+      s.detail = target
+        ? `가장 여유로운 ${target.n}일차(활동 ${target.sights}개)로 ${count}개쯤 옮기면 균형이 맞아요. 한 번에 줄이기보다 우선순위가 낮은 것부터 옮겨 보세요.`
+        : `우선순위가 낮은 활동 ${count}개 정도를 빼거나 다른 날로 옮겨 보세요.`;
     });
 
     // 카테고리 점수 (평균 60% + 최악일 40%)
@@ -230,63 +331,54 @@
     res.scores.density = Math.round(agg(pens.density));
     res.scores.buffer = anyTime ? Math.round(agg(pens.buffer)) : null;
     res.scores.meal = Math.round(agg(pens.meal));
-    let moveScore = agg(pens.move);
-    if (!totalTransport && days.length > 1) {
-      moveScore -= 10;
-      res.breakdown.push({ day: null, category: 'move', points: 10, reason: '이동 수단·방법 정보가 없음' });
-      add('low', '이동 수단·방법 정보가 없습니다', '장소 간 이동 수단(지하철·버스·도보·택시)과 소요 시간을 적어 주시면 일정 현실성을 더 정확히 확인할 수 있습니다.');
+
+    // 동선: 이동 정보가 연속 구간의 절반 이상일 때만 점수 산정 (아니면 평가 불가)
+    const transitions = days.reduce((s, d) => s + Math.max(0, d.items.filter((i) => i.start !== null).length - 1), 0);
+    const infoCount = days.reduce((s, d) => s + d.items.filter((i) => i.type.transport || i.travelMin !== null).length, 0);
+    const enough = transitions > 0 && infoCount / transitions >= 0.5;
+    res.scores.move = enough ? Math.round(clamp(agg(pens.move), 0, 100)) : null;
+    if (!enough && hasTimes) {
+      add('low', '이동 수단·방법 정보가 부족합니다', '장소 간 이동 수단(지하철·버스·도보·택시)과 소요 시간을 적어 주시면 동선의 현실성을 평가할 수 있습니다. 예: "09:00 태종대 (이동 1시간)"');
     }
-    res.scores.move = Math.round(clamp(moveScore, 0, 100));
 
     if (!anyTime) {
       add('mid', '시간 정보가 없어 시간 여유를 평가하지 못했습니다', "각 활동 앞에 '09:30' 또는 '오후 2시'처럼 시각을 적으면 겹침·촉박한 구간을 자동으로 찾아 드립니다.");
     }
     if (parsed.noHeader) {
-      add('low', "일차 구분을 찾지 못했습니다", "'1일차', 'Day 1' 같은 제목줄로 날짜를 나누면 일차별 분석이 가능합니다. 현재는 전체를 하루로 보았습니다.");
+      add('low', '일차 구분을 찾지 못했습니다', "'1일차', 'Day 1' 같은 제목줄로 날짜를 나누면 일차별 분석이 가능합니다. 현재는 전체를 하루로 보았습니다.");
+    }
+    // 제목의 N박 M일과 실제 일차 수 비교
+    if (title.nights !== null && title.days !== null && days.length !== title.days) {
+      add('mid', `제목의 ${title.nights}박 ${title.days}일과 일차 수가 맞지 않아요`, `${title.days}일 여행이라면 ${title.days}개의 일차가 필요해요. 현재 ${days.length}개 일차가 인식됐어요. 빠진 날이 있다면 '일차 추가' 버튼으로 채워 보세요.`);
     }
 
     // 준비도
     let prep = 100;
     const has = (re) => re.test(all);
-    if (days.length >= 2 && !has(KW.lodging)) {
-      prep -= 20;
-      res.breakdown.push({ day: null, category: 'prep', points: 20, reason: '숙소 정보 없음' });
-      add('high', '숙소 정보가 없습니다', '숙박지·체크인/체크아웃 시간을 일정에 넣어 주세요. 첫날·마지막날 동선이 숙소 위치에 크게 좌우됩니다.');
-    }
-    if (!has(KW.reservation)) {
-      prep -= 12;
-      res.breakdown.push({ day: null, category: 'prep', points: 12, reason: '예약·티켓 정보 없음' });
-      add('mid', '예약·티켓 정보가 없습니다', '인기 식당, 입장권, 교통편(기차·항공) 중 사전 예약이 필요한 곳이 있는지 확인해 표시해 두세요.');
-    }
-    if (!has(KW.budget)) {
-      prep -= 15;
-      res.breakdown.push({ day: null, category: 'prep', points: 15, reason: '예산 정보 없음' });
-      add('mid', '예산 정보가 없습니다', '교통·숙박·식비·입장료로 나눈 대략의 예산을 적어 두면 지출 관리와 일정 조정이 쉬워집니다.');
-    }
-    if (!has(KW.backup)) {
-      prep -= 12;
-      res.breakdown.push({ day: null, category: 'prep', points: 12, reason: '우천 대안 없음' });
-      add('low', '비 오는 날 등 대안 계획이 없습니다', '실외 위주 일정이라면 실내 대체 코스(박물관·쇼핑몰·카페)를 하루에 하나씩 예비로 적어 두세요.');
-    }
-    if (!has(KW.prep)) {
-      prep -= 6;
-      res.breakdown.push({ day: null, category: 'prep', points: 6, reason: '사전 준비 항목 없음' });
-      add('low', '사전 준비 항목 언급이 없습니다', '여권·비자·여행자 보험·환전·유심(eSIM) 등 필요한 준비물을 체크리스트로 정리해 보세요.');
-    }
+    const prepItem = (cond, pts, reason, level, title, detail) => {
+      if (!cond) return;
+      prep -= pts;
+      res.breakdown.push({ day: null, category: 'prep', points: pts, reason });
+      add(level, title, detail);
+    };
+    prepItem(days.length >= 2 && !has(KW.lodging), 20, '숙소 정보 없음', 'high', '숙소 정보가 없습니다', '숙박지·체크인/체크아웃 시간을 일정에 넣어 주세요. 첫날·마지막날 동선이 숙소 위치에 크게 좌우됩니다.');
+    prepItem(!has(KW.reservation), 12, '예약·티켓 정보 없음', 'mid', '예약·티켓 정보가 없습니다', '인기 식당, 입장권, 교통편(기차·항공) 중 사전 예약이 필요한 곳이 있는지 확인해 표시해 두세요.');
+    prepItem(!has(KW.budget), 15, '예산 정보 없음', 'mid', '예산 정보가 없습니다', '교통·숙박·식비·입장료로 나눈 대략의 예산을 적어 두면 지출 관리와 일정 조정이 쉬워집니다.');
+    prepItem(!has(KW.backup), 12, '우천 대안 없음', 'low', '비 오는 날 등 대안 계획이 없습니다', '실외 위주 일정이라면 실내 대체 코스(박물관·쇼핑몰·카페)를 하루에 하나씩 예비로 적어 두세요.');
+    prepItem(!has(KW.prep), 6, '사전 준비 항목 없음', 'low', '사전 준비 항목 언급이 없습니다', '여권·비자·여행자 보험·환전·유심(eSIM) 등 필요한 준비물을 체크리스트로 정리해 보세요.');
     res.scores.prep = clamp(prep, 0, 100);
 
-    // 총점
+    // 총점: 가중 평균 60% + 최저 항목 40% (평가 불가 항목은 제외)
     const W = { density: 0.28, buffer: 0.22, meal: 0.14, move: 0.16, prep: 0.2 };
     let ws = 0, s = 0, mn = 100;
     Object.keys(W).forEach((k) => { if (res.scores[k] !== null) { s += res.scores[k] * W[k]; ws += W[k]; mn = Math.min(mn, res.scores[k]); } });
-    // 가중 평균 60% + 최저 항목 40% — 한 영역이 크게 나쁘면 총점에 반영
     res.total = Math.round(0.6 * (s / ws) + 0.4 * mn);
 
-    // 강점
+    // 강점 (이동 강점은 이동 정보가 충분할 때만)
     if (res.scores.density >= 85) res.strengths.push('하루 활동량이 적당해 무리 없이 소화할 수 있는 일정입니다.');
     if (res.scores.buffer !== null && res.scores.buffer >= 85) res.strengths.push('일정 사이 시간 간격이 대체로 안정적입니다.');
     if (res.scores.meal >= 90) res.strengths.push('식사·휴식이 골고루 계획되어 있습니다.');
-    if (res.scores.move >= 85) res.strengths.push('이동 부담이 크지 않은 동선입니다.');
+    if (res.scores.move !== null && res.scores.move >= 85) res.strengths.push('이동 부담이 크지 않은 동선입니다.');
     if (has(KW.reservation)) res.strengths.push('예약·티켓 관련 내용을 챙겨 두었습니다.');
     if (has(KW.budget)) res.strengths.push('예산을 고려한 계획입니다.');
     if (has(KW.backup)) res.strengths.push('날씨 등에 대비한 대안이 포함되어 있습니다.');
@@ -305,7 +397,7 @@
 
   const CAT_LABEL = { density: '일정 밀도', buffer: '시간 여유', meal: '식사·휴식', move: '이동 동선', prep: '사전 준비' };
   const WHO_LABEL = { adult: '성인(친구·연인·혼자)', senior: '부모님·어르신 동반', kid: '어린 자녀 동반' };
-  const PACE_LABEL = { relaxed: '여유롭게', normal: '보통', packed: '알차게(빡빡해도 OK)' };
+  const PACE_LABEL = { relaxed: '여유롭게', normal: '보통', packed: '알차게' };
   const LV_LABEL = { high: '중요', mid: '권장', low: '참고' };
 
   function toMarkdown(res) {
@@ -314,7 +406,7 @@
     L.push('# 여행 일정 검토 리포트', '');
     L.push(`- 종합 점수: **${res.total}점** (${gradeOf(res.total).label})`);
     L.push(`- 동행: ${WHO_LABEL[P.who]} / 선호 속도: ${PACE_LABEL[P.pace]}`, '', '## 항목별 점수');
-    Object.keys(CAT_LABEL).forEach((k) => L.push(`- ${CAT_LABEL[k]}: ${res.scores[k] === null ? '평가 불가(시간 정보 없음)' : res.scores[k] + '점'}`));
+    Object.keys(CAT_LABEL).forEach((k) => L.push(`- ${CAT_LABEL[k]}: ${res.scores[k] === null ? '평가 불가(정보 부족)' : res.scores[k] + '점'}`));
     if (res.strengths.length) { L.push('', '## 잘한 점'); res.strengths.forEach((s) => L.push('- ' + s)); }
     L.push('', '## 개선 제안');
     if (!res.suggestions.length) L.push('- 특별한 문제가 발견되지 않았습니다.');

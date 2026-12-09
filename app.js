@@ -462,7 +462,21 @@
   }
 
   /* ---------- 렌더 진입 ---------- */
+  const COMPANION_LABEL = { senior: '부모님·어르신 동반', kid: '어린 자녀 동반' };
+  function renderHint(res) {
+    const hint = $('hint');
+    const want = res.meta.companionHint;
+    hint.hidden = !want;
+    if (!want) return;
+    $('hint-text').textContent = `제목에 '${res.meta.title.word}'이(가) 있어요. 동행을 '${COMPANION_LABEL[want]}'으로 바꿀까요?`;
+    $('hint-apply').onclick = () => {
+      setSeg(document.querySelector('.seg[data-target="who"]'), want);
+      analyze();
+    };
+  }
+
   function render(res) {
+    renderHint(res);
     renderSummary(res);
     renderScores(res);
     $('strength-card').hidden = !res.strengths.length;

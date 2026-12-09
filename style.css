@@ -341,3 +341,9 @@ details.day summary::marker{color:var(--sub)}
   .wrap{max-width:none;padding:0}
   #report > .card{animation:none}
 }
+
+/* ===== 3단계: 안내 박스 ===== */
+.hint-box{display:flex;align-items:center;gap:var(--s3);flex-wrap:wrap;padding:var(--s3) var(--s4);margin-bottom:var(--s3);border-radius:var(--r-md);background:var(--accent-soft);color:var(--ink);font-size:14px}
+.hint-box .ic{color:var(--accent);width:18px;height:18px}
+.hint-box span{flex:1;min-width:200px}
+.hint-box button{min-height:36px}
