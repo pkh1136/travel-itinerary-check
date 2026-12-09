@@ -35,6 +35,11 @@
   <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0M9 9.5h.01M15 9.5h.01"/></symbol>
   <symbol id="i-leaf" viewBox="0 0 24 24"><path d="M5 19c0-8 5-13 14-14 0 9-5 14-14 14zM5 19l7-7"/></symbol>
   <symbol id="i-lines" viewBox="0 0 24 24"><path d="M4 12h16M4 6h10M4 18h13"/></symbol>
+  <symbol id="i-utensils" viewBox="0 0 24 24"><path d="M7 3v8a2 2 0 0 0 2 2v8M5 3v5M9 3v5M17 21V3c-2 1-3 3-3 6s1 4 3 4"/></symbol>
+  <symbol id="i-bus" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="14" rx="3"/><path d="M5 11h14M8 17l-2 4M16 17l2 4"/></symbol>
+  <symbol id="i-bed" viewBox="0 0 24 24"><path d="M3 18V7M3 14h18v4M21 14v-3a3 3 0 0 0-3-3h-7v6"/></symbol>
+  <symbol id="i-print" viewBox="0 0 24 24"><path d="M6 9V3h12v6M6 18H4a1 1 0 0 1-1-1v-6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v6a1 1 0 0 1-1 1h-2M7 14h10v7H7z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l4 4 9-9"/></symbol>
   <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
 </svg>
 
@@ -115,29 +120,69 @@
     <p id="msg" class="msg" role="alert"></p>
   </section>
 
-  <section id="result" class="result" hidden aria-live="polite">
+  <section id="result" class="result" hidden aria-live="polite" aria-label="분석 결과">
     <div class="skeleton" id="skeleton" hidden>
       <div class="sk sk-a"></div><div class="sk sk-b"></div><div class="sk sk-c"></div>
     </div>
 
     <div id="report">
-      <div class="card summary">
-        <div class="ring" id="ring"><span id="score">0</span></div>
-        <div class="summary-text">
-          <h2 id="grade"></h2>
-          <p id="grade-desc"></p>
-          <div class="actions">
-            <button id="copy-report" class="ghost" type="button"><svg class="ic"><use href="#i-copy"/></svg>리포트 복사</button>
-            <button id="dl-report" class="ghost" type="button"><svg class="ic"><use href="#i-download"/></svg>리포트 저장(.md)</button>
-            <button id="copy-prompt" class="ghost" type="button"><svg class="ic"><use href="#i-sparkle"/></svg>심화 검토 프롬프트 복사</button>
+      <nav class="rtabs" aria-label="결과 구간 이동">
+        <a href="#sec-summary" data-tab="sec-summary">요약</a>
+        <a href="#sec-suggest" data-tab="sec-suggest">개선 제안 <b id="tab-count">0</b></a>
+        <a href="#sec-days" data-tab="sec-days">일차별</a>
+        <button type="button" class="ghost tab-print" id="print"><svg class="ic"><use href="#i-print"/></svg>인쇄 / PDF</button>
+      </nav>
+
+      <section id="sec-summary" class="report-sec">
+        <div class="card summary">
+          <div class="ring" id="ring"><span id="score">0</span></div>
+          <div class="summary-text">
+            <h2 id="grade"></h2>
+            <p id="verdict" class="verdict"></p>
+            <div class="tiles" id="tiles"></div>
+            <div class="actions">
+              <button id="copy-report" class="ghost" type="button"><svg class="ic"><use href="#i-copy"/></svg>리포트 복사</button>
+              <button id="dl-report" class="ghost" type="button"><svg class="ic"><use href="#i-download"/></svg>리포트 저장(.md)</button>
+              <button id="copy-prompt" class="ghost" type="button"><svg class="ic"><use href="#i-sparkle"/></svg>심화 검토 프롬프트 복사</button>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div class="card"><h2 class="card-title"><svg class="ic"><use href="#i-lines"/></svg>항목별 점수</h2><div id="bars" class="bars"></div></div>
-      <div class="card" id="strength-card"><h2 class="card-title"><svg class="ic"><use href="#i-thumb"/></svg>잘한 점</h2><ul id="strengths" class="plain"></ul></div>
-      <div class="card"><h2 class="card-title"><svg class="ic"><use href="#i-wrench"/></svg>개선 제안</h2><div id="suggestions"></div></div>
-      <div class="card"><h2 class="card-title"><svg class="ic"><use href="#i-calendar"/></svg>일차별 분석</h2><div id="days" class="days"></div></div>
+        <div class="card score-card">
+          <div class="radar-wrap" id="radar"></div>
+          <div class="score-list">
+            <h2 class="card-title"><svg class="ic"><use href="#i-lines"/></svg>항목별 점수</h2>
+            <div id="bars" class="bars"></div>
+          </div>
+        </div>
+
+        <div class="card" id="strength-card"><h2 class="card-title"><svg class="ic"><use href="#i-thumb"/></svg>잘한 점</h2><ul id="strengths" class="plain"></ul></div>
+      </section>
+
+      <section id="sec-suggest" class="report-sec">
+        <div class="card">
+          <div class="sug-head">
+            <h2 class="card-title"><svg class="ic"><use href="#i-wrench"/></svg>개선 제안</h2>
+            <div class="progress" id="progress" aria-live="polite"><span id="progress-text">0/0</span><div class="track"><div class="fill" id="progress-fill"></div></div></div>
+          </div>
+          <div class="filters" role="group" aria-label="심각도 필터" id="filter-level"></div>
+          <div class="filters day-filters" role="group" aria-label="일차 필터" id="filter-day"></div>
+          <div id="suggestions"></div>
+        </div>
+      </section>
+
+      <section id="sec-days" class="report-sec">
+        <div class="card">
+          <h2 class="card-title"><svg class="ic"><use href="#i-calendar"/></svg>전체 일정 한눈에 보기</h2>
+          <div class="gantt" id="gantt" aria-label="일차별 시간 막대"></div>
+          <div class="legend" aria-hidden="true"><span class="lg tl-sight">관광</span><span class="lg tl-meal">식사</span><span class="lg tl-move">이동</span><span class="lg tl-rest">휴식</span><span class="lg tl-stay">숙소</span></div>
+        </div>
+        <div class="card">
+          <h2 class="card-title"><svg class="ic"><use href="#i-calendar"/></svg>일차별 타임라인</h2>
+          <div id="days" class="days"></div>
+        </div>
+      </section>
+
       <p class="disclaimer"><svg class="ic"><use href="#i-info"/></svg><span>규칙 기반 자동 분석이라 장소의 실제 거리·운영시간·날씨는 반영하지 못합니다. 참고용으로 활용하시고, 더 깊은 검토가 필요하면 '심화 검토 프롬프트'를 AI 챗봇에 붙여넣어 보세요.</span></p>
     </div>
   </section>

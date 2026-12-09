@@ -2,9 +2,12 @@
   const $ = (id) => document.getElementById(id);
   const A = window.Analyzer;
   const layout = $('layout');
+  const REDUCE = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const DONE_KEY = 'tic.done';
   let last = null;
   let toastTimer = null;
   let undoFn = null;
+  let filter = { level: 'all', day: 'all' };
 
   const SAMPLE = `# 부산 2박 3일 (부모님과 함께)
 예산: 1인 40만원
@@ -70,8 +73,7 @@
 
   // 세그먼트 버튼 <-> 숨겨진 select 동기화
   function syncSeg(group) {
-    const target = group.dataset.target;
-    const value = $(target).value;
+    const value = $(group.dataset.target).value;
     group.querySelectorAll('button[role="radio"]').forEach((b) => {
       const on = b.dataset.value === value;
       b.setAttribute('aria-checked', String(on));
@@ -182,44 +184,292 @@
   $('file').onchange = (e) => { readFile(e.target.files[0]); e.target.value = ''; };
   $('text').addEventListener('input', () => { updateStatus(); msg(''); });
 
-  /* ---------- 분석 ---------- */
-  function render(res) {
+  /* ---------- 결과 공통 ---------- */
+  const TYPE_LABEL = { sight: '관광', meal: '식사', move: '이동', rest: '휴식', stay: '숙소' };
+  const TYPE_ICON = { sight: 'i-compass', meal: 'i-utensils', move: 'i-bus', rest: 'i-leaf', stay: 'i-bed' };
+  const LEVEL_ORDER = ['high', 'mid', 'low'];
+  const icon = (id) => `<svg class="ic"><use href="#${id}"/></svg>`;
+
+  function typeOf(it) {
+    const t = it.type;
+    if (t.lodging) return 'stay';
+    if (t.meal) return 'meal';
+    if (t.transport) return 'move';
+    if (t.rest) return 'rest';
+    return 'sight';
+  }
+  const endOf = (it) => (it.end !== null ? it.end : it.dur ? it.start + it.dur : it.start + 30);
+
+  // 항목 원문 맨 앞의 시각 표기 제거(화면에 시각을 따로 표시하므로 중복 방지)
+  const TIME_RE = /^\s*(?:오전|오후)?\s*\d{1,2}(?::\d{2}|시(?:\s*\d{1,2}분|\s*반)?)\s*(?:(?:~|–|-)\s*(?:오전|오후)?\s*\d{1,2}(?::\d{2}|시(?:\s*\d{1,2}분|\s*반)?))?\s*/i;
+  const bodyText = (it) => (it.start !== null ? it.text.replace(TIME_RE, '') : it.text) || it.text;
+
+  function scoreAnimate(to) {
+    const ring = $('ring');
+    const el = $('score');
+    if (REDUCE) { el.textContent = to; ring.style.setProperty('--p', to); return; }
+    const t0 = performance.now();
+    const dur = 800;
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / dur);
+      const e = 1 - Math.pow(1 - k, 3); // easeOutCubic
+      const v = Math.round(to * e);
+      el.textContent = v;
+      ring.style.setProperty('--p', to * e);
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  /* ---------- 요약 ---------- */
+  function renderSummary(res) {
     const g = A.gradeOf(res.total);
     const ring = $('ring');
     ring.className = 'ring ' + g.cls;
-    ring.style.setProperty('--p', res.total);
-    $('score').textContent = res.total;
     $('grade').textContent = `종합 ${g.label}`;
+
+    // 가장 감점이 큰 일차 기반 한 줄 총평
+    const byDay = {};
+    res.breakdown.forEach((b) => { if (b.day != null) byDay[b.day] = (byDay[b.day] || 0) + b.points; });
+    const worst = Object.keys(byDay).sort((a, b) => byDay[b] - byDay[a])[0];
+    let verdict;
+    if (!res.suggestions.length) verdict = '전반적으로 무리 없는 일정이에요.';
+    else if (worst !== undefined) {
+      const reasons = res.breakdown.filter((b) => b.day === +worst).sort((a, b) => b.points - a.points);
+      verdict = `${worst}일차를 먼저 손보면 점수가 가장 많이 올라요.${reasons[0] ? ' 주된 원인: ' + reasons[0].reason + '.' : ''}`;
+    } else verdict = `${res.suggestions[0].title}부터 살펴보세요.`;
+    $('verdict').textContent = verdict;
+
     const high = res.suggestions.filter((s) => s.level === 'high').length;
-    $('grade-desc').textContent = res.suggestions.length
-      ? `총 ${res.days.length}일 일정 · 개선 제안 ${res.suggestions.length}건(중요 ${high}건)`
-      : `총 ${res.days.length}일 일정 · 특별한 문제가 발견되지 않았습니다.`;
+    const mid = res.suggestions.filter((s) => s.level === 'mid').length;
+    const low = res.suggestions.filter((s) => s.level === 'low').length;
+    const totalSights = res.days.reduce((s, d) => s + d.stats.sights, 0);
+    const busiest = res.days.reduce((a, d) => (d.stats.sights > (a ? a.stats.sights : -1) ? d : a), null);
+    $('tiles').innerHTML = [
+      ['여행 일수', `${res.days.length}일`],
+      ['총 활동 수', `${totalSights}개`],
+      ['개선 제안', `중요 ${high} · 권장 ${mid} · 참고 ${low}`],
+      ['가장 빡빡한 날', busiest && busiest.stats.sights ? `${busiest.n}일차 · ${busiest.stats.sights}개` : '-'],
+    ].map(([k, v]) => `<div class="tile"><span class="k">${k}</span><b>${v}</b></div>`).join('');
 
-    $('bars').innerHTML = Object.keys(A.CAT_LABEL).map((k) => {
-      const v = res.scores[k];
-      if (v === null) return `<div class="bar-row"><span>${A.CAT_LABEL[k]}</span><span class="chip">시간 정보가 없어 평가하지 못했어요</span><b>-</b></div>`;
-      return `<div class="bar-row ${A.gradeOf(v).cls}"><span>${A.CAT_LABEL[k]}</span><div class="track"><div class="fill" style="width:${v}%"></div></div><b>${v}</b></div>`;
+    scoreAnimate(res.total);
+  }
+
+  /* ---------- 레이더 · 막대 (점수 근거) ---------- */
+  function renderScores(res) {
+    const keys = Object.keys(A.CAT_LABEL);
+    const cx = 130, cy = 130, R = 88;
+    const pt = (i, r) => {
+      const a = (-90 + i * 72) * Math.PI / 180;
+      return [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+    };
+    const poly = (f) => keys.map((_, i) => pt(i, f(i)).map((n) => n.toFixed(1)).join(',')).join(' ');
+    const grid = [0.25, 0.5, 0.75, 1].map((k) => `<polygon class="rg" points="${poly(() => R * k)}"/>`).join('');
+    const axes = keys.map((_, i) => { const [x, y] = pt(i, R); return `<line class="ax" x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}"/>`; }).join('');
+    const vals = keys.map((k) => (res.scores[k] === null ? 0 : res.scores[k]) / 100);
+    const data = `<polygon class="rd" points="${poly((i) => R * vals[i])}"/>`;
+    const dots = keys.map((k, i) => { const [x, y] = pt(i, R * vals[i]); return `<circle class="rdot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5"/>`; }).join('');
+    const labels = keys.map((k, i) => {
+      const [x, y] = pt(i, R + 26);
+      const v = res.scores[k] === null ? '-' : res.scores[k];
+      return `<text class="rl" x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" dominant-baseline="middle">${A.CAT_LABEL[k]}</text><text class="rv" x="${x.toFixed(1)}" y="${(y + 16).toFixed(1)}" text-anchor="middle">${v}</text>`;
     }).join('');
+    $('radar').innerHTML = `<svg viewBox="0 0 260 260" role="img" aria-label="항목별 점수 레이더 차트">${grid}${axes}${data}${dots}${labels}</svg>`;
 
-    $('strength-card').hidden = !res.strengths.length;
-    $('strengths').innerHTML = res.strengths.map((s) => `<li>${esc(s)}</li>`).join('');
+    const items = res.breakdown;
+    $('bars').innerHTML = keys.map((k) => {
+      const v = res.scores[k];
+      const rows = items.filter((b) => b.category === k);
+      const detail = v === null
+        ? '<li>시간 정보가 없어 평가하지 못했어요. 각 활동 앞에 시각을 적어 주세요.</li>'
+        : rows.length
+          ? rows.map((b) => `<li><span class="bd-where">${b.day != null ? b.day + '일차' : '전체'}</span>${esc(b.reason)}<span class="bd-pts">−${b.points}</span></li>`).join('')
+          : '<li>이 항목에서 감점된 요인이 없어요.</li>';
+      const bar = v === null
+        ? `<span class="chip">시간 정보 없음</span>`
+        : `<div class="track"><div class="fill" style="width:${v}%"></div></div>`;
+      return `<div class="bar-item ${v === null ? '' : A.gradeOf(v).cls}">
+        <button type="button" class="bar-btn" aria-expanded="false" aria-controls="bd-${k}">
+          <span class="bar-name">${A.CAT_LABEL[k]}</span>${bar}<b>${v === null ? '-' : v}</b>
+        </button>
+        <ul class="bd-panel" id="bd-${k}" hidden>${detail}</ul>
+      </div>`;
+    }).join('');
+  }
 
-    $('suggestions').innerHTML = res.suggestions.length
-      ? res.suggestions.map((s) => `<div class="sug ${s.level}"><div class="t"><span class="tag ${s.level}">${A.LV_LABEL[s.level]}</span>${esc(s.title)}</div><p>${esc(s.detail)}</p></div>`).join('')
-      : '<p>개선이 필요한 부분을 찾지 못했어요. 👏</p>';
+  $('bars').addEventListener('click', (e) => {
+    const btn = e.target.closest('.bar-btn');
+    if (!btn) return;
+    const open = btn.getAttribute('aria-expanded') !== 'true';
+    btn.setAttribute('aria-expanded', String(open));
+    document.getElementById(btn.getAttribute('aria-controls')).hidden = !open;
+  });
 
+  /* ---------- 개선 제안 ---------- */
+  const doneKeys = () => { try { return new Set(JSON.parse(localStorage.getItem(DONE_KEY) || '[]')); } catch (e) { return new Set(); } };
+  const saveDone = (set) => { try { localStorage.setItem(DONE_KEY, JSON.stringify([...set])); } catch (e) { /* 저장 불가 환경 무시 */ } };
+  const keyOf = (s) => `${s.level}|${s.day}|${s.title}`;
+
+  function renderSuggestFilters(res) {
+    const counts = { all: res.suggestions.length };
+    LEVEL_ORDER.forEach((l) => { counts[l] = res.suggestions.filter((s) => s.level === l).length; });
+    const levelNames = { all: '전체', high: A.LV_LABEL.high, mid: A.LV_LABEL.mid, low: A.LV_LABEL.low };
+    $('filter-level').innerHTML = ['all', ...LEVEL_ORDER].map((l) =>
+      `<button type="button" class="fchip" aria-pressed="${filter.level === l}" data-level="${l}">${levelNames[l]} <b>${counts[l]}</b></button>`).join('');
+
+    const dayCounts = {};
+    res.suggestions.forEach((s) => { const k = s.day == null ? 'none' : String(s.day); dayCounts[k] = (dayCounts[k] || 0) + 1; });
+    const dayBtns = res.days.filter((d) => dayCounts[String(d.n)]).map((d) =>
+      `<button type="button" class="fchip" aria-pressed="${filter.day === String(d.n)}" data-day="${d.n}">${d.n}일차 <b>${dayCounts[String(d.n)]}</b></button>`);
+    if (dayCounts.none) dayBtns.push(`<button type="button" class="fchip" aria-pressed="${filter.day === 'none'}" data-day="none">일반 <b>${dayCounts.none}</b></button>`);
+    $('filter-day').innerHTML = `<button type="button" class="fchip" aria-pressed="${filter.day === 'all'}" data-day="all">전체 일차</button>` + dayBtns.join('');
+    $('filter-day').hidden = dayBtns.length === 0;
+  }
+
+  function renderSuggestions(res) {
+    const done = doneKeys();
+    const all = res.suggestions;
+    const doneCount = all.filter((s) => done.has(keyOf(s))).length;
+    $('progress-text').textContent = `반영 ${doneCount}/${all.length}`;
+    $('progress-fill').style.width = all.length ? Math.round(doneCount / all.length * 100) + '%' : '0%';
+    $('tab-count').textContent = all.length;
+
+    const list = all.filter((s) =>
+      (filter.level === 'all' || s.level === filter.level) &&
+      (filter.day === 'all' || (filter.day === 'none' ? s.day == null : String(s.day) === filter.day)));
+
+    $('suggestions').innerHTML = list.length
+      ? list.map((s) => {
+        const k = keyOf(s);
+        const isDone = done.has(k);
+        const dayPill = s.day != null ? `<button type="button" class="day-pill" data-goto="${s.day}">${s.day}일차</button>` : '';
+        return `<article class="sug ${s.level}${isDone ? ' is-done' : ''}" data-key="${esc(k)}">
+          <div class="sug-top"><span class="tag ${s.level}">${A.LV_LABEL[s.level]}</span>${dayPill}</div>
+          <div class="t">${esc(s.title)}</div>
+          <p>${esc(s.detail)}</p>
+          <label class="done-chk"><input type="checkbox" ${isDone ? 'checked' : ''}> 반영했어요</label>
+        </article>`;
+      }).join('')
+      : `<p class="empty">${all.length ? '이 조건에 맞는 제안이 없어요.' : '개선이 필요한 부분을 찾지 못했어요. 👏'}</p>`;
+    renderSuggestFilters(res);
+  }
+
+  $('filter-level').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-level]'); if (!b) return;
+    filter.level = b.dataset.level; if (last) renderSuggestions(last.res);
+  });
+  $('filter-day').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-day]'); if (!b) return;
+    filter.day = b.dataset.day; if (last) renderSuggestions(last.res);
+  });
+  $('suggestions').addEventListener('change', (e) => {
+    if (e.target.type !== 'checkbox') return;
+    const card = e.target.closest('.sug');
+    const set = doneKeys();
+    e.target.checked ? set.add(card.dataset.key) : set.delete(card.dataset.key);
+    saveDone(set);
+    card.classList.toggle('is-done', e.target.checked);
+    if (last) renderSuggestions(last.res);
+  });
+  $('suggestions').addEventListener('click', (e) => {
+    const pill = e.target.closest('[data-goto]'); if (!pill) return;
+    gotoDay(pill.dataset.goto);
+  });
+
+  function gotoDay(n) {
+    const el = document.getElementById('day-' + n);
+    if (!el) return;
+    el.open = true;
+    el.scrollIntoView({ behavior: REDUCE ? 'auto' : 'smooth', block: 'center' });
+    el.classList.add('flash');
+    setTimeout(() => el.classList.remove('flash'), 2000);
+  }
+
+  /* ---------- 일차 · 타임라인 ---------- */
+  function renderGantt(res) {
+    const ticks = [6, 9, 12, 15, 18, 21, 24].map((h) => `<span style="left:${(h * 60 - 360) / 1080 * 100}%">${String(h).padStart(2, '0')}</span>`).join('');
+    const rows = res.days.map((d) => {
+      const blocks = d.items.filter((i) => i.start !== null).map((it) => {
+        const s = Math.min(1440, Math.max(360, it.start));
+        const e = Math.min(1440, Math.max(s, endOf(it)));
+        const left = (s - 360) / 1080 * 100;
+        const width = Math.max(0.6, (e - s) / 1080 * 100);
+        return `<span class="gb tl-${typeOf(it)}" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%" title="${A.fmt(it.start)} ${esc(bodyText(it))}"></span>`;
+      }).join('');
+      return `<div class="g-row"><span class="g-label">${d.n}일차</span><div class="g-track">${blocks}</div></div>`;
+    }).join('');
+    $('gantt').innerHTML = `${rows}<div class="g-axis"><span class="g-label"></span><div class="g-ticks">${ticks}</div></div>`;
+  }
+
+  function gapRow(kind, text) {
+    return `<li class="tl-gap ${kind}"><span class="gap-text">${text}</span></li>`;
+  }
+
+  // 종료 정보가 없으면 null (분석 엔진과 같은 기준: 종료를 모르면 겹침은 판단하지 않음)
+  const knownEnd = (it) => (it.end !== null ? it.end : it.dur ? it.start + it.dur : null);
+
+  function timelineOf(d) {
+    const out = [];
+    let prev = null; // 직전 시간 지정 항목
+    const meals = d.items.filter((i) => i.type.meal && i.start !== null);
+    d.items.forEach((it) => {
+      if (it.start !== null) {
+        if (prev) {
+          const pe = knownEnd(prev);
+          const from = pe !== null ? pe : prev.start;
+          const gap = it.start - from;
+          const transit = prev.type.transport || it.type.transport;
+          if (pe !== null && gap < 0) out.push(gapRow('overlap', `시간이 겹쳐요 (${-gap}분)`));
+          else if (gap < 30 && !transit) out.push(gapRow('tight', `촉박해요 · 여유 ${gap}분`));
+          else if (gap >= 60) {
+            // 종료를 모르면 관광에 1시간쯤 걸린다고 가정하고 공백을 계산(그래서 '약' 표시)
+            const approx = pe === null;
+            const gs = approx ? prev.start + 60 : pe, ge = it.start;
+            const free = ge - gs;
+            if (free >= 180) out.push(gapRow('empty', `${approx ? '약 ' : ''}빈 시간 ${Math.floor(free / 60)}시간${free % 60 ? ' ' + free % 60 + '분' : ''} · 식사·휴식·근처 일정을 넣기 좋아요`));
+            [[690, 810, '점심 자리'], [1050, 1170, '저녁 자리']].forEach(([ws, we, label]) => {
+              const covered = meals.some((m) => m.start < we && endOf(m) > ws);
+              if (!covered && gs <= ws && ge >= we) out.push(`<li class="tl-ghost"><span class="gap-text">${label} · 식사 계획 추가 권장</span></li>`);
+            });
+          }
+        }
+        prev = it;
+      }
+      const t = typeOf(it);
+      const time = it.start !== null ? A.fmt(it.start) + (it.end !== null ? '–' + A.fmt(it.end) : '') : '';
+      out.push(`<li class="tl-item tl-${t}">
+        <span class="tl-time">${time}</span>
+        <span class="tl-dot" aria-hidden="true"></span>
+        <span class="tl-body"><span class="tl-type">${icon(TYPE_ICON[t])}${TYPE_LABEL[t]}</span>${esc(bodyText(it))}</span>
+      </li>`);
+    });
+    return out.join('');
+  }
+
+  function renderDays(res) {
     $('days').innerHTML = res.days.map((d) => {
       const st = d.stats;
       const chips = [`활동 ${st.sights}`, `이동 ${st.transports}`]
         .map((c) => `<span class="chip">${c}</span>`).join('')
         + (st.timeSpan ? `<span class="chip">${A.fmt(st.timeSpan[0])}~${A.fmt(st.timeSpan[1])}</span>` : '')
         + d.flags.map((f) => `<span class="chip ${f[0]}">${esc(f[1])}</span>`).join('');
-      const items = d.items.map((i) => {
-        const t = i.start !== null ? A.fmt(i.start) + (i.end !== null ? '–' + A.fmt(i.end) : '') : '';
-        return `<li>${t ? `<span class="tm">${t}</span>` : ''}${esc(i.text)}</li>`;
-      }).join('');
-      return `<details class="day"${d.flags.some((f) => f[0] === 'high') ? ' open' : ''}><summary>${esc(d.title || d.n + '일차')}</summary><div class="chips">${chips}</div><ul class="items">${items}</ul></details>`;
+      return `<details class="day" id="day-${d.n}"${d.flags.some((f) => f[0] === 'high') ? ' open' : ''}>
+        <summary><span>${esc(d.title || d.n + '일차')}</span></summary>
+        <div class="chips">${chips}</div>
+        <ol class="timeline">${timelineOf(d)}</ol>
+      </details>`;
     }).join('');
+  }
+
+  /* ---------- 렌더 진입 ---------- */
+  function render(res) {
+    renderSummary(res);
+    renderScores(res);
+    $('strength-card').hidden = !res.strengths.length;
+    $('strengths').innerHTML = res.strengths.map((s) => `<li>${esc(s)}</li>`).join('');
+    renderSuggestions(res);
+    renderGantt(res);
+    renderDays(res);
   }
 
   function setLoading(on) {
@@ -236,6 +486,7 @@
     if (res.empty) { msg("일정 내용을 인식하지 못했어요. '1일차' 같은 제목줄 아래에 활동을 한 줄씩 적어 주세요."); return; }
     msg('');
     last = { res, text };
+    filter = { level: 'all', day: 'all' };
 
     // 0.4초 로딩(스켈레톤) 후 결과 표시
     const result = $('result');
@@ -249,7 +500,7 @@
       $('skeleton').hidden = true;
       $('report').hidden = false;
       setLoading(false);
-      result.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      result.scrollIntoView({ behavior: REDUCE ? 'auto' : 'smooth', block: 'start' });
     }, 400);
   }
 
@@ -259,6 +510,20 @@
   $('text').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); analyze(); }
   });
+
+  // 결과 탭: 스크롤 위치에 따라 활성 탭 표시
+  if ('IntersectionObserver' in window) {
+    const tabs = [...document.querySelectorAll('.rtabs [data-tab]')];
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        if (!en.isIntersecting) return;
+        tabs.forEach((t) => { const on = t.dataset.tab === en.target.id; t.classList.toggle('is-active', on); on ? t.setAttribute('aria-current', 'true') : t.removeAttribute('aria-current'); });
+      });
+    }, { rootMargin: '-40% 0px -55% 0px' });
+    document.querySelectorAll('.report-sec').forEach((s) => io.observe(s));
+  }
+
+  $('print').onclick = () => window.print();
 
   /* ---------- 복사 · 저장 ---------- */
   async function copy(text, label) {

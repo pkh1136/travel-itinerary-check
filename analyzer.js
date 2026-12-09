@@ -109,7 +109,7 @@
     const parsed = parse(text);
     const days = parsed.days;
     const all = String(text || '');
-    const res = { days: [], scores: {}, total: null, suggestions: [], strengths: [], meta: { profile: P, noHeader: parsed.noHeader, dayCount: days.length } };
+    const res = { days: [], scores: {}, total: null, suggestions: [], strengths: [], breakdown: [], meta: { profile: P, noHeader: parsed.noHeader, dayCount: days.length } };
     if (!days.length || days.every((d) => !d.items.length)) {
       res.empty = true;
       return res;
@@ -125,6 +125,7 @@
       const isFirst = idx === 0, isLast = idx === days.length - 1;
       const flags = [];
       const dp = { density: 0, buffer: 0, meal: 0, move: 0 };
+      const bd = (cat, pts, reason) => { dp[cat] += pts; res.breakdown.push({ day: d.n, category: cat, points: pts, reason }); };
       const sights = items.filter((i) => i.type.sight).length;
       const transports = items.filter((i) => i.type.transport).length;
       const hasLunch = items.some((i) => i.type.lunch);
@@ -137,15 +138,15 @@
       // 밀도
       const warn = isFirst || isLast ? P.warn - 1 : P.warn;
       if (sights > warn + 2) {
-        dp.density += Math.min(70, 30 + 6 * (sights - warn - 2));
+        bd('density', Math.min(70, 30 + 6 * (sights - warn - 2)), '활동 수가 권장 기준을 크게 넘음');
         flags.push(['high', `관광·활동이 ${sights}개로 매우 많습니다 (권장 ${warn}개 이하).`]);
         add('high', `${d.n}일차: 일정이 과밀합니다`, `활동 ${sights}개는 ${P.gentle ? '동행자 특성상 ' : ''}소화하기 어렵습니다. 우선순위가 낮은 ${sights - warn}개 정도를 빼거나 다른 날로 옮겨 보세요.`, d.n);
       } else if (sights > warn) {
-        dp.density += 14 + 4 * (sights - warn - 1);
+        bd('density', 14 + 4 * (sights - warn - 1), '활동 수가 권장 기준을 넘음');
         flags.push(['mid', `활동 ${sights}개 — 다소 빡빡합니다 (권장 ${warn}개 이하).`]);
         add('mid', `${d.n}일차: 활동 수가 많은 편입니다`, `${sights}개 중 '꼭 가고 싶은 곳' 2~3개만 남기고 나머지는 예비 후보로 두면 여유가 생깁니다.`, d.n);
       } else if (sights === 0 && !isFirst && !isLast) {
-        dp.density += 12;
+        bd('density', 12, '계획된 활동이 없음');
         flags.push(['mid', '뚜렷한 활동이 없습니다.']);
         add('low', `${d.n}일차: 계획된 활동이 없습니다`, '의도된 휴식일이라면 괜찮지만, 아니라면 근처 후보지를 1~2개 적어 두세요.', d.n);
       }
@@ -162,12 +163,12 @@
           else if (aEnd === null && b.start - a.start < 30) tight++;
         }
         if (overlaps) {
-          dp.buffer += 18 * overlaps;
+          bd('buffer', 18 * overlaps, '앞 일정이 끝나기 전에 다음 일정이 시작');
           flags.push(['high', `시간이 겹치는 일정 ${overlaps}건.`]);
           add('high', `${d.n}일차: 시간이 겹칩니다`, `${overlaps}건의 일정이 앞 일정이 끝나기 전에 시작합니다. 시작·종료 시각을 다시 맞춰 주세요.`, d.n);
         }
         if (tight) {
-          dp.buffer += Math.min(24, 8 * tight);
+          bd('buffer', Math.min(24, 8 * tight), '일정 사이 여유 부족');
           flags.push(['mid', `이동·여유 시간이 부족한 구간 ${tight}곳.`]);
           add('mid', `${d.n}일차: 일정 사이 여유가 부족합니다`, `${tight}곳에서 앞뒤 일정 간격이 매우 짧습니다. 장소 이동과 줄서기·화장실 등을 고려해 30분 이상 버퍼를 두세요.`, d.n);
         }
@@ -175,16 +176,16 @@
         const last = Math.max(...timed.map((i) => (i.end !== null ? i.end : i.start)));
         const span = last - first;
         if (first < P.earlyStart && !(isFirst || isLast)) {
-          dp.buffer += 6;
+          bd('buffer', 6, '이른 시작 시각');
           flags.push(['low', `${fmt(first)} 시작 — 이른 출발입니다.`]);
         }
         if (last > P.lateEnd) {
-          dp.buffer += 8;
+          bd('buffer', 8, '늦은 시각까지 일정이 이어짐');
           flags.push(['mid', `${fmt(last)}까지 일정이 이어집니다.`]);
           add('low', `${d.n}일차: 늦은 시간까지 일정이 있습니다`, `${fmt(last)} 이후 귀가·숙소 이동 수단과 안전을 확인하고, 다음 날 일정에 영향이 없는지 보세요.`, d.n);
         }
         if (span > P.spanMax) {
-          dp.buffer += 12;
+          bd('buffer', 12, '하루 활동 시간이 김');
           flags.push(['high', `하루 활동 시간이 약 ${Math.round(span / 60)}시간입니다.`]);
           add('mid', `${d.n}일차: 하루 활동 시간이 깁니다`, `${fmt(first)}~${fmt(last)}(약 ${Math.round(span / 60)}시간)은 체력 소모가 큽니다. 중간 휴식을 넣거나 마지막 일정을 줄이세요.`, d.n);
         }
@@ -193,13 +194,13 @@
 
       // 식사·휴식
       if (items.length >= (isLast ? 5 : 3)) {
-        if (!hasLunch) { dp.meal += 9; flags.push(['mid', '점심 계획이 없습니다.']); }
-        if (!hasDinner && !isLast) { dp.meal += 9; flags.push(['mid', '저녁 계획이 없습니다.']); }
+        if (!hasLunch) { bd('meal', 9, '점심 계획 없음'); flags.push(['mid', '점심 계획이 없습니다.']); }
+        if (!hasDinner && !isLast) { bd('meal', 9, '저녁 계획 없음'); flags.push(['mid', '저녁 계획이 없습니다.']); }
         if (!hasLunch || (!hasDinner && !isLast))
           add('mid', `${d.n}일차: 식사 계획이 비어 있습니다`, `${!hasLunch ? '점심' : ''}${!hasLunch && !hasDinner ? '·' : ''}${!hasDinner && !isLast ? '저녁' : ''} 장소를 동선 근처로 미리 정해 두면 시간 낭비와 웨이팅을 줄일 수 있습니다.`, d.n);
       }
       if (sights >= warn && !hasRest) {
-        dp.meal += 8;
+        bd('meal', 8, '활동이 많은데 휴식 없음');
         flags.push(['mid', '휴식 시간이 없습니다.']);
         add('mid', `${d.n}일차: 휴식 시간이 없습니다`, '활동이 많은 날에는 카페·숙소 복귀 등 1~2시간의 휴식을 오후에 넣어 주세요.', d.n);
       }
@@ -207,15 +208,15 @@
       // 이동
       const moveMin = items.filter((i) => i.type.transport && i.dur).reduce((s, i) => s + i.dur, 0);
       if (items.length >= 4 && transports / items.length > 0.5) {
-        dp.move += 14;
+        bd('move', 14, '이동 비중이 큼');
         flags.push(['mid', `일정의 ${Math.round((transports / items.length) * 100)}%가 이동입니다.`]);
         add('mid', `${d.n}일차: 이동 비중이 큽니다`, '장소 사이 거리가 먼 것 같습니다. 같은 지역끼리 묶어 동선을 재배치해 보세요.', d.n);
       } else if (transports >= 4) {
-        dp.move += 8;
+        bd('move', 8, '이동 항목이 많음');
         flags.push(['low', `이동 항목이 ${transports}개로 많습니다.`]);
       }
       if (moveMin >= 240) {
-        dp.move += 14;
+        bd('move', 14, '이동 시간 합계가 김');
         flags.push(['mid', `이동 시간이 합계 약 ${Math.round(moveMin / 60 * 10) / 10}시간입니다.`]);
         add('mid', `${d.n}일차: 이동 시간이 깁니다`, `하루 이동 ${Math.round(moveMin / 60 * 10) / 10}시간은 피로가 큽니다. 숙소를 옮기거나 목적지를 줄이는 방안을 고려하세요.`, d.n);
       }
@@ -232,6 +233,7 @@
     let moveScore = agg(pens.move);
     if (!totalTransport && days.length > 1) {
       moveScore -= 10;
+      res.breakdown.push({ day: null, category: 'move', points: 10, reason: '이동 수단·방법 정보가 없음' });
       add('low', '이동 수단·방법 정보가 없습니다', '장소 간 이동 수단(지하철·버스·도보·택시)과 소요 시간을 적어 주시면 일정 현실성을 더 정확히 확인할 수 있습니다.');
     }
     res.scores.move = Math.round(clamp(moveScore, 0, 100));
@@ -248,22 +250,27 @@
     const has = (re) => re.test(all);
     if (days.length >= 2 && !has(KW.lodging)) {
       prep -= 20;
+      res.breakdown.push({ day: null, category: 'prep', points: 20, reason: '숙소 정보 없음' });
       add('high', '숙소 정보가 없습니다', '숙박지·체크인/체크아웃 시간을 일정에 넣어 주세요. 첫날·마지막날 동선이 숙소 위치에 크게 좌우됩니다.');
     }
     if (!has(KW.reservation)) {
       prep -= 12;
+      res.breakdown.push({ day: null, category: 'prep', points: 12, reason: '예약·티켓 정보 없음' });
       add('mid', '예약·티켓 정보가 없습니다', '인기 식당, 입장권, 교통편(기차·항공) 중 사전 예약이 필요한 곳이 있는지 확인해 표시해 두세요.');
     }
     if (!has(KW.budget)) {
       prep -= 15;
+      res.breakdown.push({ day: null, category: 'prep', points: 15, reason: '예산 정보 없음' });
       add('mid', '예산 정보가 없습니다', '교통·숙박·식비·입장료로 나눈 대략의 예산을 적어 두면 지출 관리와 일정 조정이 쉬워집니다.');
     }
     if (!has(KW.backup)) {
       prep -= 12;
+      res.breakdown.push({ day: null, category: 'prep', points: 12, reason: '우천 대안 없음' });
       add('low', '비 오는 날 등 대안 계획이 없습니다', '실외 위주 일정이라면 실내 대체 코스(박물관·쇼핑몰·카페)를 하루에 하나씩 예비로 적어 두세요.');
     }
     if (!has(KW.prep)) {
       prep -= 6;
+      res.breakdown.push({ day: null, category: 'prep', points: 6, reason: '사전 준비 항목 없음' });
       add('low', '사전 준비 항목 언급이 없습니다', '여권·비자·여행자 보험·환전·유심(eSIM) 등 필요한 준비물을 체크리스트로 정리해 보세요.');
     }
     res.scores.prep = clamp(prep, 0, 100);
